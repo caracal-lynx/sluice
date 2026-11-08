@@ -30,6 +30,11 @@ export default defineConfig({
       // Default is true, which console.logs on every page load of a public site.
       enableLog: false,
       mermaidConfig: {
+        // Pinned to the v11 defaults so the mermaid 12 bump (DAG-413) does not re-lay-out the
+        // diagrams: v12 makes ELK the default layout and changes the default look, and
+        // astro-mermaid sets neither. Both keys exist in v11, so this is a no-op there.
+        layout: "dagre",
+        look: "classic",
         // Mermaid otherwise sets max-width:100% and SCALES a diagram down to the
         // column. Measured on the built site: the system-context flowchart has a
         // 2374px viewBox in a 720px column, so it drew at 0.29x and its 16px labels
