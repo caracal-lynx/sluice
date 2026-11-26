@@ -1,5 +1,11 @@
 # @caracal-lynx/sluice
 
+## 0.13.1
+
+### Patch Changes
+
+- [#272](https://github.com/caracal-lynx/data-gubbins/pull/272) [`7b03c08`](https://github.com/caracal-lynx/data-gubbins/commit/7b03c0800a0c41d820eee81781478d80b27c9449) Thanks [@renovate](https://github.com/apps/renovate)! - Bump the `@duckdb/node-api` dependency to `~2.0.1-*`.
+
 ## 0.13.0
 
 ### Minor Changes
