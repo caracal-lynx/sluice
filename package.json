@@ -63,7 +63,7 @@
     "release": "pnpm build && changeset publish"
   },
   "dependencies": {
-    "@duckdb/node-api": "~2.0.0-r",
+    "@duckdb/node-api": "~2.0.1-r",
     "axios": "catalog:",
     "axios-retry": "catalog:",
     "cli-progress": "^3.12.0",
