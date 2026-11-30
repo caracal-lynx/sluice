@@ -23,11 +23,11 @@ sluice run   ./legitify-findings.pipeline.yaml   # -> output/legitify-trend.csv
 
 ## Against real scans
 
-Point `-InputJson` at a dated scan from the private history
-(`.github-private/legitify/history/legitify-*.json`, produced by the weekly workflow, DAG-91):
+Point `-InputJson` at a dated scan from your own scan history
+(`<scan-history>/legitify-*.json`, produced by a scheduled Legitify workflow, DAG-91):
 
 ```powershell
-./reshape-legitify.ps1 -InputJson C:\repos\dot-github-private\legitify\history\legitify-2026-07-14.json -OutputJson ./findings.json
+./reshape-legitify.ps1 -InputJson <scan-history>/legitify-2026-07-14.json -OutputJson ./findings.json
 ```
 
 **Do not commit real findings here** — this repo is public. Real scan output and the accumulated

@@ -11,8 +11,8 @@ pipeline:
     can be tracked across weekly scans.
 
     Input is produced by reshape-legitify.ps1 from raw Legitify JSON. This example
-    ships a synthetic sample; point it at real scans (kept in the private
-    .github-private/legitify/history) for actual trend data.
+    ships a synthetic sample; point it at real scans (kept in your own private
+    scan history, never in this repo) for actual trend data.
 
 source:
   adapter: json

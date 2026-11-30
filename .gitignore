@@ -21,3 +21,6 @@ run.log
 .claude/
 CLAUDE.local.md
 ./standards
+
+# Local run logs
+.sluice-messages.json
