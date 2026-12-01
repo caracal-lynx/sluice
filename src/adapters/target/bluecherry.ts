@@ -4,18 +4,27 @@
 /**
  * BlueCherry (CGS) ERP target adapter.
  *
- * Validates that every REQUIRED_COLUMN for the target entity exists in
+ * Validates that every required column for the target exists in
  * stg_transformed, then writes a CSV honouring:
  *   - default includeHeader: true
  *   - default dateFormat: MM/DD/YYYY
  *   - any column whose name ends with `Date` (case-insensitive) auto-formatted
  *   - nullValue for null/undefined cells
- *   - template: 'default' → REQUIRED_COLUMNS[entity] + any extra stg_transformed columns
- *   - template: '<path>'  → first line of the CSV file is the column order
+ *   - template: 'default' → required columns + any extra stg_transformed columns
+ *   - template: '<path>'  → first line of the CSV file is the column order; it
+ *     must contain every required column
  *
- * Per plan risk #5: the required-column check runs at the top of `load()`
- * (the `connect()` interface doesn't carry a StagingStore, so the check can't
- * live there without changing the interface).
+ * The required columns are `target.requiredColumns` when set — `entity` is then
+ * a free label — and otherwise the built-in list for `entity`.
+ *
+ * Three checks, at three times:
+ *   - `validateConfig()` runs inside `ConfigLoader.load`, before any extract. It
+ *     rejects a target with no usable column list and warns when a built-in
+ *     list is used.
+ *   - `connect()` repeats the config check as a backstop for callers that
+ *     bypass the loader.
+ *   - `load()` checks the columns against stg_transformed and the template —
+ *     that needs the store, which only `load()` receives.
  */
 
 import * as fs from "node:fs/promises";
@@ -31,14 +40,18 @@ import type { StagingStore } from "../../staging/index.js";
 import { ConfigError, LoadError } from "../../utils/errors.js";
 import { logger } from "../../utils/logger.js";
 import { stringifyValue } from "../../utils/stringify.js";
-import type { LoadResult, TargetAdapter } from "./types.js";
+import type { LoadResult, TargetAdapter, TargetConfigValidation } from "./types.js";
 
 dayjs.extend(customParseFormat);
 
 const STAGING_TABLE = "stg_transformed";
 
-// These column names are internal conventions. Verify against actual
-// BlueCherry import documentation before running a live migration.
+// UNVERIFIED PLACEHOLDERS. These column names are internal conventions that
+// have never been checked against a real BlueCherry import layout. They are
+// kept only so existing pipelines keep running: using one without
+// `target.requiredColumns` logs a warning at config load (see validateConfig),
+// and `target.requiredColumns` replaces the list outright. Do not add entities
+// or columns here; configure them per target instead.
 const REQUIRED_COLUMNS: Readonly<Record<string, string[]>> = Object.freeze({
   Style: ["StyleNo", "StyleDesc", "Division", "Season", "CostPrice", "RetailPrice", "ActiveFlag"],
   Vendor: ["VendorNo", "VendorName", "Country", "CurrencyCode"],
@@ -47,6 +60,57 @@ const REQUIRED_COLUMNS: Readonly<Record<string, string[]>> = Object.freeze({
   Season: ["SeasonCode", "SeasonDesc", "StartDate", "EndDate"],
   ColourSize: ["StyleNo", "ColourCode", "ColourDesc", "SizeCode", "SizeDesc"],
 });
+
+function unverifiedBuiltInWarning(entity: string): string {
+  return (
+    `bluecherry: entity "${entity}" is using the built-in required-column list, ` +
+    `whose column names are unverified placeholders that have not been checked against ` +
+    `a real BlueCherry import layout. Set target.requiredColumns to the columns your ` +
+    `BlueCherry import actually requires.`
+  );
+}
+
+/**
+ * Resolve the required-column list for a target, or throw ConfigError when
+ * there is none. Shared by validateConfig(), connect() and load() so the three
+ * can never disagree about what is required.
+ */
+function resolveRequiredColumns(config: TargetConfig): {
+  columns: readonly string[];
+  builtIn: boolean;
+} {
+  if (!config.entity) {
+    throw new ConfigError("bluecherry target requires `entity`");
+  }
+  if (config.requiredColumns !== undefined) {
+    if (config.requiredColumns.length === 0) {
+      throw new ConfigError(
+        `bluecherry: target.requiredColumns for entity "${config.entity}" is empty. ` +
+          `List the columns the BlueCherry import requires.`,
+      );
+    }
+    const duplicates = config.requiredColumns.filter(
+      (c, i, all) => all.indexOf(c) !== i && all.lastIndexOf(c) === i,
+    );
+    if (duplicates.length > 0) {
+      // A repeated name would be written as a repeated CSV column.
+      throw new ConfigError(
+        `bluecherry: target.requiredColumns for entity "${config.entity}" lists ` +
+          `${duplicates.join(", ")} more than once.`,
+      );
+    }
+    return { columns: config.requiredColumns, builtIn: false };
+  }
+  const builtIn = REQUIRED_COLUMNS[config.entity];
+  if (builtIn === undefined) {
+    throw new ConfigError(
+      `bluecherry: entity "${config.entity}" has no built-in required-column list. ` +
+        `Set target.requiredColumns to the columns your BlueCherry import requires. ` +
+        `Built-in entities: ${Object.keys(REQUIRED_COLUMNS).join(", ")}.`,
+    );
+  }
+  return { columns: builtIn, builtIn: true };
+}
 
 function isDateColumn(name: string): boolean {
   return name.toLowerCase().endsWith("date");
@@ -63,21 +127,20 @@ function reformatIfDate(colName: string, value: unknown, outputFormat: string): 
 export class BlueCherryTargetAdapter implements TargetAdapter {
   readonly id = "bluecherry";
 
+  validateConfig(config: TargetConfig): TargetConfigValidation {
+    const { builtIn } = resolveRequiredColumns(config);
+    // resolveRequiredColumns has already thrown if entity is missing.
+    return { warnings: builtIn ? [unverifiedBuiltInWarning(config.entity ?? "")] : [] };
+  }
+
   async connect(config: TargetConfig): Promise<void> {
     // Validation only — but the TargetAdapter contract is async and callers
     // (and tests) consume failures via `.rejects`, so keep this genuinely
     // async rather than throwing synchronously.
     await Promise.resolve();
-    // Basic config sanity — the full column check needs access to the store,
-    // so it runs inside load().
-    if (!config.entity) {
-      throw new ConfigError("bluecherry target requires `entity`");
-    }
-    if (REQUIRED_COLUMNS[config.entity] === undefined) {
-      throw new ConfigError(
-        `bluecherry: unknown entity "${config.entity}". Known: ${Object.keys(REQUIRED_COLUMNS).join(", ")}`,
-      );
-    }
+    // Backstop for callers that bypass ConfigLoader. The column check itself
+    // needs the store, so it runs inside load().
+    resolveRequiredColumns(config);
   }
 
   async disconnect(): Promise<void> {
@@ -94,14 +157,7 @@ export class BlueCherryTargetAdapter implements TargetAdapter {
     if (!config.output) {
       throw new LoadError("bluecherry target requires `output`");
     }
-    if (!config.entity) {
-      throw new ConfigError("bluecherry target requires `entity`");
-    }
-
-    const required = REQUIRED_COLUMNS[config.entity];
-    if (required === undefined) {
-      throw new ConfigError(`bluecherry: unknown entity "${config.entity}"`);
-    }
+    const required = resolveRequiredColumns(config).columns;
 
     const staged = await store.columnNames(STAGING_TABLE);
     const missing = required.filter((c) => !staged.includes(c));

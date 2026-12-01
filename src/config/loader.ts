@@ -12,6 +12,7 @@ import type { Pipeline } from "./schema.js";
 import { SourceAdapterRegistry } from "../adapters/source/index.js";
 import { TargetAdapterRegistry } from "../adapters/target/index.js";
 import { ConfigError } from "../utils/errors.js";
+import { logger } from "../utils/logger.js";
 import { requireEnv } from "../utils/env.js";
 
 /**
@@ -68,6 +69,10 @@ export class ConfigLoader {
     // 6. Adapter ids are open strings in the schema, so membership is checked
     //    against the registries here — after parse, where the shape is typed.
     assertAdaptersRegistered(pipeline);
+
+    // 7. Let the target adapter check its own config now, before any extract,
+    //    rather than at connect() after the whole run has been paid for.
+    validateTargetConfig(pipeline);
 
     return pipeline;
   }
@@ -247,6 +252,23 @@ export function assertAdaptersRegistered(pipeline: Pipeline): void {
     throw new ConfigError(
       `No target adapter registered for "${pipeline.target.adapter}". ` +
         `Registered: ${listOrNone(TargetAdapterRegistry.list())}.`,
+    );
+  }
+}
+
+/**
+ * DAG-419: run the target adapter's optional `validateConfig` hook. A thrown
+ * ConfigError propagates; returned warnings are logged at `warn`. Adapters
+ * without the hook — every plugin adapter written before it existed — are
+ * skipped. Call only after `assertAdaptersRegistered`.
+ */
+export function validateTargetConfig(pipeline: Pipeline): void {
+  const adapter = TargetAdapterRegistry.get(pipeline.target.adapter);
+  const result = adapter.validateConfig?.(pipeline.target);
+  for (const warning of result?.warnings ?? []) {
+    logger.warn(
+      { pipeline: pipeline.pipeline.name, adapter: adapter.id, entity: pipeline.target.entity },
+      warning,
     );
   }
 }

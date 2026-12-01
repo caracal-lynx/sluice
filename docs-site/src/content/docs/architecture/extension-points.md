@@ -86,6 +86,8 @@ export interface SourceAdapter {
 export interface TargetAdapter {
   readonly id: string;
   connect(config: TargetConfig): Promise<void>;
+  /** Optional. Called by ConfigLoader.load, before any extract. */
+  validateConfig?(config: TargetConfig): { warnings: string[] };
   load(
     config: TargetConfig,
     store: StagingStore,
@@ -95,6 +97,8 @@ export interface TargetAdapter {
   disconnect(): Promise<void>;
 }
 ```
+
+`validateConfig` is optional. When an adapter defines it, `ConfigLoader.load` calls it after the pipeline parses, so `sluice validate` and the start of every run catch a bad target config before any extract. Throw a `ConfigError` to reject the config; each returned warning is logged at `warn`. It sees only the config — `connect()` and `load()` should keep their own checks as a backstop. The built-in `bluecherry` adapter uses it.
 
 Custom adapters register themselves via a Tier 3 npm package's `register()` function. The built-in IFS / Business Central / BlueCherry adapters are not plugins — they are compiled into the core and self-register from `src/adapters/target/index.ts` — but they are the closest reference implementations to read.
 

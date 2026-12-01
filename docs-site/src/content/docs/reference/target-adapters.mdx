@@ -95,29 +95,40 @@ target:
 
 ## `bluecherry` — BlueCherry ERP CSV import
 
-BlueCherry (CGS) uses fixed-format CSV imports per entity type. The adapter validates required columns at `connect()` time, before any data is read, so misconfigured pipelines fail fast.
+BlueCherry (CGS) uses fixed-format CSV imports per entity type. Tell the adapter which columns your import requires with `requiredColumns`:
 
 ```yaml
 target:
   adapter: bluecherry
-  entity: Style
-  output: ./output/style-co-styles-bc.csv
+  entity: Customer Comment
+  requiredColumns: [ColumnA, ColumnB, ColumnC] # placeholders — use your import layout's names
+  output: ./output/customer-comments-bc.csv
   template: default
   includeHeader: true
   dateFormat: MM/DD/YYYY
   nullValue: ""
 ```
 
-| Key             | Type    | Default      | Notes                                                                          |
-| --------------- | ------- | ------------ | ------------------------------------------------------------------------------ |
-| `entity`        | enum    | —            | One of `Style`, `Vendor`, `PurchaseOrder`, `PODetail`, `Season`, `ColourSize`. |
-| `output`        | string  | —            | Path to write.                                                                 |
-| `template`      | string  | `default`    | `default` uses built-in column order; or path to a header-only template CSV.   |
-| `includeHeader` | boolean | `true`       | BlueCherry expects headers.                                                    |
-| `dateFormat`    | string  | `MM/DD/YYYY` | BlueCherry is US-origin; default is US date format.                            |
-| `nullValue`     | string  | `""`         | How nulls are rendered.                                                        |
+`ColumnA`, `ColumnB` and `ColumnC` are placeholders, not BlueCherry column names. Take the real ones from your BlueCherry import layout.
 
-**Required columns per entity** (validated at `connect()`):
+With `requiredColumns` set, `entity` is a free label — any string, including multi-word names — used in messages and logs.
+
+The checks run at two points:
+
+- **At config load** (`sluice validate`, and the start of every run, before any extract): a target with no `requiredColumns` and an `entity` that is not one of the built-ins below fails with a `ConfigError`. So does a missing `entity`.
+- **In `load()`**, after transform: `stg_transformed` must contain every required column, and so must a `template` file. A missing column fails the load with a `ConfigError`; nothing is written.
+
+| Key               | Type     | Default      | Notes                                                                                        |
+| ----------------- | -------- | ------------ | -------------------------------------------------------------------------------------------- |
+| `entity`          | string   | —            | Required. A free label when `requiredColumns` is set; otherwise one of the built-ins below.  |
+| `requiredColumns` | string[] | —            | Columns the import requires, each named once. Overrides any built-in list for `entity`.      |
+| `output`          | string   | —            | Path to write.                                                                               |
+| `template`        | string   | `default`    | `default` writes the required columns, then other staged columns. Or a header-only CSV path. |
+| `includeHeader`   | boolean  | `true`       | BlueCherry expects headers.                                                                  |
+| `dateFormat`      | string   | `MM/DD/YYYY` | BlueCherry is US-origin; default is US date format.                                          |
+| `nullValue`       | string   | `""`         | How nulls are rendered.                                                                      |
+
+**Built-in required-column lists — unverified placeholders.** These names are internal conventions. Nobody has checked them against a real BlueCherry import layout. A target that uses one without `requiredColumns` still runs, but logs a warning at config load naming the entity. Setting `requiredColumns` replaces the list and silences the warning. The lists are checked against `stg_transformed` in `load()`:
 
 | Entity          | Required columns                                                                       |
 | --------------- | -------------------------------------------------------------------------------------- |
@@ -131,8 +142,8 @@ target:
 **Notes:**
 
 - Any column whose name ends with `Date` (case-insensitive) is automatically formatted using `dateFormat` via dayjs.
-- If your BlueCherry instance uses different column names, point `template` at a header-only template CSV — the adapter uses that as the definitive column order.
-- These column names are conventions; verify against your BlueCherry import documentation before running a live migration.
+- If your BlueCherry instance uses different column names, set `requiredColumns`. A `template` cannot do this on its own: it sets the output column order, and it must contain every required column.
+- Point `template` at a header-only CSV to fix the column order. Its delimiter must match `delimiter`.
 
 ## `bc` — Business Central REST
 

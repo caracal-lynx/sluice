@@ -444,6 +444,13 @@ export const TargetSchema = z
       .describe(
         "Logical entity name. ERP adapters use this to resolve required-column lists; OData adapters use it as the entity-set name.",
       ),
+    requiredColumns: z
+      .array(z.string().min(1))
+      .min(1)
+      .optional()
+      .describe(
+        "Required-column list for the `bluecherry` adapter on this target. Overrides any built-in list for `entity`, which then becomes a free label (any string, e.g. `Customer Comment`). Names must be unique. `load()` fails if `stg_transformed` or a `template` lacks any of these columns.",
+      ),
     connection: z
       .string()
       .optional()
@@ -476,7 +483,7 @@ export const TargetSchema = z
       .string()
       .optional()
       .describe(
-        "Path to a header-only CSV template, used to override the default required-column ordering for `bluecherry`. The literal `default` selects the built-in column set.",
+        "Path to a header-only CSV template that sets the output column order for `bluecherry`. It must contain every required column; to change which columns are required, use `requiredColumns`. The literal `default` writes the required columns first, then any other staged columns.",
       ),
     baseUrl: z
       .string()

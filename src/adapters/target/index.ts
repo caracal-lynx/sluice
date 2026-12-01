@@ -22,4 +22,4 @@ export { CsvTargetAdapter } from "./csv.js";
 export { IfsTargetAdapter } from "./ifs.js";
 export { PgTargetAdapter } from "./pg.js";
 export { TargetAdapterRegistry } from "./registry.js";
-export type { LoadResult, TargetAdapter } from "./types.js";
+export type { LoadResult, TargetAdapter, TargetConfigValidation } from "./types.js";

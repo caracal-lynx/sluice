@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -85,7 +85,7 @@ describe("BlueCherryTargetAdapter", () => {
     );
   });
 
-  it("throws ConfigError for unknown entity at connect()", async () => {
+  it("throws ConfigError for unknown entity at connect() (backstop)", async () => {
     const adapter = new BlueCherryTargetAdapter();
     await expect(
       adapter.connect(bcTarget({ entity: "NoSuchEntity", output: "/dev/null" })),
@@ -163,5 +163,151 @@ describe("BlueCherryTargetAdapter", () => {
     await adapter.connect(target);
     await adapter.load(target, store, BASE_RUN, () => {});
     expect(readFileSync(output, "utf-8")).toContain("NULL");
+  });
+
+  // ── DAG-419: requiredColumns override ──────────────────────────────────────
+  // ColumnA/ColumnB/ColumnC are deliberately not BlueCherry names: the override
+  // is a user-supplied list, and these tests must not imply what the real ones are.
+
+  async function stageOverrideColumns(columns: string[]): Promise<void> {
+    await store.createTable(
+      "stg_transformed",
+      columns.map((name) => ({ name, duckDbType: "VARCHAR" })),
+    );
+    await store.insertBatch("stg_transformed", [
+      Object.fromEntries(columns.map((c) => [c, `${c}-v`])),
+    ]);
+  }
+
+  it("enforces requiredColumns in load(): a missing override column throws", async () => {
+    await stageOverrideColumns(["ColumnA", "ColumnB"]);
+    const adapter = new BlueCherryTargetAdapter();
+    const output = join(tmp, "out.csv");
+    const target = bcTarget({
+      entity: "Customer Comment",
+      requiredColumns: ["ColumnA", "ColumnB", "ColumnC"],
+      output,
+    });
+    await adapter.connect(target);
+    const err = await adapter.load(target, store, BASE_RUN, () => {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConfigError);
+    expect((err as Error).message).toContain('"Customer Comment"');
+    expect((err as Error).message).toContain("ColumnC");
+    expect(existsSync(output)).toBe(false);
+  });
+
+  it("does not require the built-in list when requiredColumns is set for a built-in entity", async () => {
+    // Style's built-in list would demand StyleNo etc.; the override replaces it.
+    await stageOverrideColumns(["ColumnA"]);
+    const adapter = new BlueCherryTargetAdapter();
+    const output = join(tmp, "out.csv");
+    const target = bcTarget({ entity: "Style", requiredColumns: ["ColumnA"], output });
+    await adapter.connect(target);
+    await adapter.load(target, store, BASE_RUN, () => {});
+    expect(readFileSync(output, "utf-8").split(/\r?\n/)[0]).toBe("ColumnA");
+  });
+
+  it("writes a multi-word entity with requiredColumns: override order first, extras after", async () => {
+    await stageOverrideColumns(["Extra", "ColumnB", "ColumnA"]);
+    const adapter = new BlueCherryTargetAdapter();
+    const output = join(tmp, "out.csv");
+    const target = bcTarget({
+      entity: "Customer Comment",
+      requiredColumns: ["ColumnA", "ColumnB"],
+      output,
+    });
+    await adapter.connect(target);
+    const result = await adapter.load(target, store, BASE_RUN, () => {});
+    expect(result.rowsLoaded).toBe(1);
+    const lines = readFileSync(output, "utf-8").split(/\r?\n/);
+    expect(lines[0]).toBe("ColumnA,ColumnB,Extra");
+    expect(lines[1]).toBe("ColumnA-v,ColumnB-v,Extra-v");
+  });
+
+  it("accepts a template that uses the override names", async () => {
+    await stageOverrideColumns(["ColumnA", "ColumnB"]);
+    const templatePath = join(tmp, "tpl.csv");
+    writeFileSync(templatePath, "ColumnB,ColumnA\n", "utf-8");
+    const adapter = new BlueCherryTargetAdapter();
+    const output = join(tmp, "out.csv");
+    const target = bcTarget({
+      entity: "Customer Comment",
+      requiredColumns: ["ColumnA", "ColumnB"],
+      template: templatePath,
+      output,
+    });
+    await adapter.connect(target);
+    await adapter.load(target, store, BASE_RUN, () => {});
+    expect(readFileSync(output, "utf-8").split(/\r?\n/)[0]).toBe("ColumnB,ColumnA");
+  });
+
+  it("rejects a template that lacks an override column", async () => {
+    await stageOverrideColumns(["ColumnA", "ColumnB"]);
+    const templatePath = join(tmp, "tpl.csv");
+    writeFileSync(templatePath, "ColumnA\n", "utf-8");
+    const adapter = new BlueCherryTargetAdapter();
+    const target = bcTarget({
+      entity: "Customer Comment",
+      requiredColumns: ["ColumnA", "ColumnB"],
+      template: templatePath,
+      output: join(tmp, "out.csv"),
+    });
+    await expect(adapter.load(target, store, BASE_RUN, () => {})).rejects.toThrow(
+      /template is missing required columns: ColumnB/,
+    );
+  });
+
+  describe("validateConfig", () => {
+    const adapter = new BlueCherryTargetAdapter();
+
+    it.each(["Style", "Vendor", "PurchaseOrder", "PODetail", "Season", "ColourSize"])(
+      "warns for built-in entity %s without an override",
+      (entity) => {
+        const { warnings } = adapter.validateConfig(bcTarget({ entity }));
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain(`"${entity}"`);
+        expect(warnings[0]).toContain("unverified placeholders");
+        expect(warnings[0]).toContain("target.requiredColumns");
+      },
+    );
+
+    it("returns no warnings when requiredColumns is set", () => {
+      expect(
+        adapter.validateConfig(bcTarget({ entity: "Customer Bill To", requiredColumns: ["X"] })),
+      ).toEqual({ warnings: [] });
+    });
+
+    it("throws ConfigError for an unknown entity without an override", () => {
+      expect(() => adapter.validateConfig(bcTarget({ entity: "Customer Bill To" }))).toThrow(
+        ConfigError,
+      );
+    });
+
+    it("throws ConfigError when entity is missing", () => {
+      expect(() => adapter.validateConfig(bcTarget({ entity: undefined }))).toThrow(
+        /requires `entity`/,
+      );
+    });
+
+    it("throws ConfigError when requiredColumns repeats a name", () => {
+      expect(() =>
+        adapter.validateConfig(
+          bcTarget({ requiredColumns: ["ColumnA", "ColumnB", "ColumnA", "ColumnA"] }),
+        ),
+      ).toThrow(/lists ColumnA more than once/);
+    });
+
+    it("throws ConfigError for an empty override that bypassed the schema", () => {
+      expect(() => adapter.validateConfig(bcTarget({ requiredColumns: [] }))).toThrow(
+        /requiredColumns .* is empty/,
+      );
+    });
+  });
+
+  it("connect() accepts a multi-word entity when requiredColumns is set", async () => {
+    const adapter = new BlueCherryTargetAdapter();
+    await expect(
+      adapter.connect(bcTarget({ entity: "Customer Comment", requiredColumns: ["ColumnA"] })),
+    ).resolves.toBeUndefined();
   });
 });
