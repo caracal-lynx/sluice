@@ -162,6 +162,195 @@ describe("RestSourceAdapter", () => {
     expect(result.rowsExtracted).toBe(3);
   });
 
+  // DAG-412: the earlier pagination tests assert only rowsExtracted, so a request
+  // that omitted or misnamed the page-size parameter passed them. These assert
+  // the params object actually handed to axios on every request.
+  describe("query params on the wire (DAG-412)", () => {
+    type Pagination = NonNullable<SourceConfig["pagination"]>;
+
+    async function paramsSent(
+      pagination: Pagination,
+      pages: unknown[],
+    ): Promise<(Record<string, unknown> | undefined)[]> {
+      for (const body of pages) axiosModule.default.__get.mockResolvedValueOnce({ data: body });
+      const adapter = new RestSourceAdapter();
+      const config: SourceConfig = {
+        adapter: "rest",
+        endpoint: "https://api.example.com/x",
+        delimiter: ",",
+        encoding: "utf-8",
+        pagination,
+      };
+      await adapter.connect(config);
+      await adapter.extract(config, store, BASE_RUN, () => {});
+      await adapter.disconnect();
+      const calls = axiosModule.default.__get.mock.calls as [
+        string,
+        { params?: Record<string, unknown> },
+      ][];
+      expect(calls).toHaveLength(pages.length);
+      return calls.map(([, opts]) => opts.params);
+    }
+
+    // Key order matters as well as values: axios serialises params in insertion
+    // order, so toStrictEqual alone would not pin the query string.
+    function expectWire(
+      actual: (Record<string, unknown> | undefined)[],
+      expected: Record<string, unknown>[],
+    ): void {
+      expect(actual).toStrictEqual(expected);
+      expect(actual.map((p) => Object.keys(p ?? {}))).toStrictEqual(
+        expected.map((p) => Object.keys(p)),
+      );
+    }
+
+    const twoThenOne = (
+      field: string,
+      extra: (i: number) => Record<string, unknown> = () => ({}),
+    ) => [
+      { [field]: [{ id: 1 }, { id: 2 }], ...extra(0) },
+      { [field]: [{ id: 3 }], ...extra(1) },
+    ];
+
+    it("offset without sizeParam sends `limit`, exactly as before", async () => {
+      const params = await paramsSent(
+        { type: "offset", pageSize: 2, pageParam: "skip", dataField: "items" },
+        twoThenOne("items"),
+      );
+      expectWire(params, [
+        { skip: 0, limit: 2 },
+        { skip: 2, limit: 2 },
+      ]);
+    });
+
+    // Pins today's default, including the offset value going out as `page=`.
+    // Changing that default is DAG-448's call; update this test with it.
+    it("offset with no pageParam either keeps the `page` + `limit` defaults", async () => {
+      const params = await paramsSent({ type: "offset", pageSize: 2 }, twoThenOne("data"));
+      expectWire(params, [
+        { page: 0, limit: 2 },
+        { page: 2, limit: 2 },
+      ]);
+    });
+
+    it("offset with sizeParam sends the size under that name instead of `limit`", async () => {
+      const params = await paramsSent(
+        { type: "offset", pageSize: 2, pageParam: "skip", sizeParam: "top", dataField: "items" },
+        twoThenOne("items"),
+      );
+      expectWire(params, [
+        { skip: 0, top: 2 },
+        { skip: 2, top: 2 },
+      ]);
+    });
+
+    it("page without sizeParam sends `pageSize`, exactly as before", async () => {
+      const params = await paramsSent(
+        { type: "page", pageSize: 2, pageParam: "page", dataField: "items" },
+        twoThenOne("items"),
+      );
+      expectWire(params, [
+        { page: 1, pageSize: 2 },
+        { page: 2, pageSize: 2 },
+      ]);
+    });
+
+    it("page with sizeParam sends the size under that name instead of `pageSize`", async () => {
+      const params = await paramsSent(
+        { type: "page", pageSize: 2, pageParam: "p", sizeParam: "per_page", dataField: "items" },
+        twoThenOne("items"),
+      );
+      expectWire(params, [
+        { p: 1, per_page: 2 },
+        { p: 2, per_page: 2 },
+      ]);
+    });
+
+    it("cursor without sizeParam sends no size: empty first request, cursor only after", async () => {
+      const params = await paramsSent(
+        { type: "cursor", pageSize: 2, dataField: "items", cursorField: "next", cursorParam: "c" },
+        twoThenOne("items", (i) => ({ next: i === 0 ? "abc" : null })),
+      );
+      expectWire(params, [{}, { c: "abc" }]);
+    });
+
+    it("cursor with sizeParam sends the size on the first request AND every later one", async () => {
+      const params = await paramsSent(
+        {
+          type: "cursor",
+          pageSize: 2,
+          sizeParam: "limit",
+          dataField: "items",
+          cursorField: "next",
+          cursorParam: "cursor",
+        },
+        [
+          { items: [{ id: 1 }, { id: 2 }], next: "abc" },
+          { items: [{ id: 3 }, { id: 4 }], next: "def" },
+          { items: [{ id: 5 }], next: null },
+        ],
+      );
+      expectWire(params, [{ limit: 2 }, { cursor: "abc", limit: 2 }, { cursor: "def", limit: 2 }]);
+    });
+
+    it.each<[string, Pagination]>([
+      [
+        "cursor, explicit cursorParam",
+        {
+          type: "cursor",
+          pageSize: 2,
+          sizeParam: "c",
+          cursorParam: "c",
+          cursorField: "next",
+          dataField: "items",
+        },
+      ],
+      [
+        "cursor, default cursorParam",
+        {
+          type: "cursor",
+          pageSize: 2,
+          sizeParam: "cursor",
+          cursorField: "next",
+          dataField: "items",
+        },
+      ],
+      [
+        "offset, explicit pageParam",
+        { type: "offset", pageSize: 2, sizeParam: "skip", pageParam: "skip", dataField: "items" },
+      ],
+      [
+        "page, default pageParam",
+        { type: "page", pageSize: 2, sizeParam: "page", dataField: "items" },
+      ],
+    ])(
+      "rejects a sizeParam that clashes with the position param (%s) before any request",
+      async (_label, pagination) => {
+        const adapter = new RestSourceAdapter();
+        const config: SourceConfig = {
+          adapter: "rest",
+          endpoint: "https://api.example.com/x",
+          delimiter: ",",
+          encoding: "utf-8",
+          pagination,
+        };
+        await adapter.connect(config);
+        await expect(adapter.extract(config, store, BASE_RUN, () => {})).rejects.toThrow(
+          /sizeParam .* clashes with the (cursorParam|pageParam)/,
+        );
+        expect(axiosModule.default.__get).not.toHaveBeenCalled();
+      },
+    );
+
+    it("cursor with sizeParam but no cursorParam defaults the cursor name to `cursor`", async () => {
+      const params = await paramsSent(
+        { type: "cursor", pageSize: 2, sizeParam: "n", dataField: "items", cursorField: "next" },
+        twoThenOne("items", (i) => ({ next: i === 0 ? "abc" : null })),
+      );
+      expectWire(params, [{ n: 2 }, { cursor: "abc", n: 2 }]);
+    });
+  });
+
   it("honours a custom targetTable (Phase 3 prep Change 1)", async () => {
     axiosModule.default.__get.mockResolvedValueOnce({ data: [{ id: 1 }] });
     const adapter = new RestSourceAdapter();

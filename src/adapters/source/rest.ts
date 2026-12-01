@@ -6,7 +6,9 @@
  *
  * - axios + axios-retry (3 retries, exponential backoff, 429 + 5xx)
  * - Flattens nested JSON objects using `__` separator (`a.b` → `a__b`)
- * - Three pagination styles supported: offset, page, cursor
+ * - Three pagination styles supported: offset, page, cursor. `pagination.sizeParam`
+ *   names the query parameter that carries `pageSize` (default `limit` for offset,
+ *   `pageSize` for page, none for cursor).
  * - `targetTable` defaults to 'stg_raw'.
  */
 
@@ -120,6 +122,33 @@ export class RestSourceAdapter implements SourceAdapter {
     const dataField = pagination.dataField ?? "data";
     const pageParam = pagination.pageParam ?? "page";
     const totalField = pagination.totalField;
+    // Name of the query parameter carrying pageSize. The per-mode defaults keep
+    // the wire format that predates `sizeParam`; cursor mode historically sent
+    // no size at all, so it only sends one when `sizeParam` is set.
+    const sizeParam =
+      pagination.sizeParam ??
+      (pagination.type === "offset"
+        ? "limit"
+        : pagination.type === "page"
+          ? "pageSize"
+          : undefined);
+    // The size is written after the offset/page/cursor value, so an explicit
+    // `sizeParam` with the same name would overwrite it: in cursor mode the real
+    // cursor is never sent and the loop never ends; in offset/page mode the
+    // position is lost and rows go missing. Refuse it before the first request.
+    // Only an explicit `sizeParam` is checked, so configs without it keep their
+    // pre-`sizeParam` behaviour.
+    if (pagination.sizeParam !== undefined) {
+      const positionParam =
+        pagination.type === "cursor" ? (pagination.cursorParam ?? "cursor") : pageParam;
+      if (pagination.sizeParam === positionParam) {
+        throw new SourceError(
+          `rest: pagination.sizeParam "${pagination.sizeParam}" clashes with the ${
+            pagination.type === "cursor" ? "cursorParam" : "pageParam"
+          } of the same name; give the page size its own query parameter`,
+        );
+      }
+    }
 
     const all: Record<string, unknown>[] = [];
     let page = 0;
@@ -131,16 +160,13 @@ export class RestSourceAdapter implements SourceAdapter {
       const params: Record<string, unknown> = {};
       if (pagination.type === "offset") {
         params[pageParam] = offset;
-        params["limit"] = pageSize;
       } else if (pagination.type === "page") {
         params[pageParam] = page + 1;
-        params["pageSize"] = pageSize;
-      } else {
-        if (cursor !== undefined) {
-          const cursorParam = pagination.cursorParam ?? "cursor";
-          params[cursorParam] = cursor;
-        }
+      } else if (cursor !== undefined) {
+        const cursorParam = pagination.cursorParam ?? "cursor";
+        params[cursorParam] = cursor;
       }
+      if (sizeParam !== undefined) params[sizeParam] = pageSize;
 
       const body = await this.get(endpoint, params);
       const chunk = getPath(body, dataField);

@@ -143,6 +143,19 @@ source:
 | `headers`    | object | Optional. Added to every request.                      |
 | `pagination` | object | Optional. Omit for single-page responses.              |
 
+### Pagination keys
+
+| Key           | Type    | Notes                                                                                                                                                                                                                                                                                                                                                      |
+| ------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`        | string  | `offset`, `page` or `cursor`.                                                                                                                                                                                                                                                                                                                              |
+| `pageSize`    | integer | Records to request per page. Default `100`.                                                                                                                                                                                                                                                                                                                |
+| `pageParam`   | string  | Query parameter that carries the offset (`offset`) or the page number (`page`). Default `page`. Not used by `cursor`.                                                                                                                                                                                                                                      |
+| `sizeParam`   | string  | Query parameter that carries `pageSize`, sent on every request. Default `limit` for `offset` and `pageSize` for `page`. `cursor` sends no size parameter unless `sizeParam` is set; when it is, the first request has it too. It must not share a name with `pageParam` (or `cursorParam` in `cursor` mode); Sluice rejects that before the first request. |
+| `totalField`  | string  | Dot-path to the **total record count** in the response body. Used by `offset` and `page`. Not a page count.                                                                                                                                                                                                                                                |
+| `dataField`   | string  | Dot-path to the records array in the response body. Default `data`.                                                                                                                                                                                                                                                                                        |
+| `cursorField` | string  | Dot-path to the next cursor in the response body. Required for `cursor`.                                                                                                                                                                                                                                                                                   |
+| `cursorParam` | string  | Query parameter to send the cursor in. Default `cursor`.                                                                                                                                                                                                                                                                                                   |
+
 ### Pagination modes
 
 #### `type: offset`
@@ -152,11 +165,12 @@ pagination:
   type: offset
   pageSize: 100
   pageParam: skip # query param name for the offset
-  totalField: data.total # dot-path to total count in the response
+  sizeParam: top # query param name for the page size (default: limit)
+  totalField: data.total # dot-path to the total record count in the response
   dataField: data.items # dot-path to the records array
 ```
 
-Sluice issues `?skip=0&top=100`, `?skip=100&top=100`, … until it has fetched `data.total` records.
+With `data.total` at 250, Sluice issues `?skip=0&top=100`, `?skip=100&top=100`, `?skip=200&top=100`. It stops once it has fetched `data.total` records, or when a page comes back empty or with fewer than `pageSize` records. Without `sizeParam` the size goes out as `limit`: `?skip=0&limit=100`.
 
 #### `type: page`
 
@@ -165,11 +179,13 @@ pagination:
   type: page
   pageSize: 50
   pageParam: page # query param name for the page number
-  totalField: meta.totalPages
+  totalField: meta.total # dot-path to the total RECORD count, not the page count
   dataField: results
 ```
 
-Sluice fetches pages 1, 2, 3 … up to `meta.totalPages`.
+With `meta.total` at 120, Sluice issues `?page=1&pageSize=50`, `?page=2&pageSize=50`, `?page=3&pageSize=50`. It stops once it has fetched `meta.total` records, or when a page comes back empty or with fewer than `pageSize` records. Without `sizeParam` the size goes out as `pageSize`, as here; set `sizeParam` to rename it.
+
+`totalField` is compared with the number of records fetched so far. Pointing it at a page count (for example `meta.totalPages`) does not work: with 3 pages it would stop after the first page of 50 records.
 
 #### `type: cursor`
 
@@ -177,13 +193,13 @@ Sluice fetches pages 1, 2, 3 … up to `meta.totalPages`.
 pagination:
   type: cursor
   pageSize: 100
-  pageParam: limit
+  sizeParam: limit # query param name for the page size; omit it and no size is sent
   cursorField: nextCursor # field in response body to read next cursor from
   cursorParam: cursor # query param name to send the cursor in
   dataField: items
 ```
 
-Sluice fetches until the response's `nextCursor` is absent or null.
+Sluice issues `?limit=100` first, then `?cursor=<nextCursor>&limit=100` for each later page, where `<nextCursor>` is the previous response's `nextCursor`, query-string encoded the way axios encodes parameters (`/` becomes `%2F`, a space becomes `+`). It stops when `nextCursor` is absent, null or an empty string, or when a page comes back empty. Without `sizeParam` no size is sent: the first request has no query string and later ones carry only `?cursor=<nextCursor>`.
 
 ### Notes
 

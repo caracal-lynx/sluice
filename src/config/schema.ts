@@ -51,6 +51,13 @@ const PaginationSchema = z.object({
     .string()
     .optional()
     .describe("Query-string parameter name for the offset/page value (e.g. `skip`, `page`)."),
+  sizeParam: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Query-string parameter name that carries `pageSize` on every request. Defaults: `limit` for `offset`, `pageSize` for `page`; `cursor` sends no size unless this is set.",
+    ),
   totalField: z
     .string()
     .optional()
