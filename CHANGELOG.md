@@ -1,5 +1,28 @@
 # @caracal-lynx/sluice
 
+## 0.14.0
+
+### Minor Changes
+
+- [#289](https://github.com/caracal-lynx/data-gubbins/pull/289) [`6ae24c3`](https://github.com/caracal-lynx/data-gubbins/commit/6ae24c36c52a0bb9fa7a311331c87928113cb520) Thanks [@michaelscott-1963](https://github.com/michaelscott-1963)! - `bluecherry` targets take a new `requiredColumns` option, and the built-in column lists now warn (DAG-419).
+  
+  - **`target.requiredColumns`** sets the columns `load()` requires in `stg_transformed` and in any `template`. It overrides the built-in list for `entity`, which becomes a free label, so multi-word entity names such as `Customer Comment` now work.
+  - **The six built-in lists warn at config load.** Their column names are unverified placeholders, never checked against a real BlueCherry import layout. A target that uses one without `requiredColumns` still runs, but `sluice validate` and every run now log a warning that names the entity. The lists themselves are unchanged.
+  - **Unknown entities fail at config load**, not after the run. An entity with no built-in list and no `requiredColumns` used to pass validation and throw at `connect()`, after extract, DQ and transform had run. It now fails in `ConfigLoader.load`, before any extract.
+  - **Target adapters may define an optional `validateConfig(config)` hook**, which `ConfigLoader.load` calls. Existing adapters are unaffected.
+
+- [#290](https://github.com/caracal-lynx/data-gubbins/pull/290) [`8c1050d`](https://github.com/caracal-lynx/data-gubbins/commit/8c1050d9a6d4c6c6c811e6d09966708a646c1def) Thanks [@michaelscott-1963](https://github.com/michaelscott-1963)! - The `rest` source adapter has a new `pagination.sizeParam` option naming the query parameter that carries `pageSize` (DAG-412). Before this, no setting controlled that name: `offset` always sent `limit`, `page` always sent `pageSize`, and `cursor` sent no page size at all, so a cursor API silently used its own default page size whatever `pageSize` said. The defaults are unchanged: `offset` still sends `limit`, `page` still sends `pageSize`, and `cursor` still sends no size unless `sizeParam` is set. When it is set, `cursor` sends it on every request, the first one included.
+  
+  The `rest` pagination docs now match what goes over the wire. The cursor example used `pageParam: limit` as if it set the size parameter, which nothing reads; it now uses `sizeParam: limit`. The offset example claimed `?skip=0&top=100` when the requests carried `?skip=0&limit=100`; it now sets `sizeParam: top` and says what is sent without it. The page example pointed `totalField` at a page count, but `totalField` is compared with the number of records fetched, so it now uses a total record count and says so. A new table documents every pagination key.
+  
+  If you copied the old cursor example, `pageParam: limit` still validates but does nothing: change it to `sizeParam: limit` to send the page size. A `sizeParam` that shares its name with `pageParam` (or with `cursorParam` in cursor mode) is rejected with a `SourceError` before the first request, because the size would overwrite the offset, page or cursor value.
+
+- [#297](https://github.com/caracal-lynx/data-gubbins/pull/297) [`2749e1c`](https://github.com/caracal-lynx/data-gubbins/commit/2749e1cdf71bc516af1e6a78e0333bbcaa80fd7e) Thanks [@michaelscott-1963](https://github.com/michaelscott-1963)! - New export `resolveContainedPath(workspaceRoot, target)`, with `WorkspaceContainmentError`, the single check for whether a path sits inside a workspace root (DAG-440). It is a no-op resolver when no root is given, so nothing changes for the CLI. With a root, it compares real paths: the root and the deepest existing ancestor of the target are both resolved through `fs.realpath`, so a symbolic link or junction inside the root that points outside it is refused, and a target that does not exist yet is still checked. A folder whose name starts with `..` (such as `..foo`) counts as inside. Windows `\?\` long-path prefixes are normalised. Error messages contain no paths.
+
+### Patch Changes
+
+- [#292](https://github.com/caracal-lynx/data-gubbins/pull/292) [`0d200d7`](https://github.com/caracal-lynx/data-gubbins/commit/0d200d715e30e2597fe18543597d3012d2d7128f) Thanks [@michaelscott-1963](https://github.com/michaelscott-1963)! - README: the Tier 1 composite-rules example now includes the required top-level `version: "1.0"` in `shared/rules.yaml`. Without it, copying the example as written failed `sluice check` with a schema error on `version`.
+
 ## 0.13.1
 
 ### Patch Changes
