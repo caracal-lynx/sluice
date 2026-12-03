@@ -416,6 +416,7 @@ Name a bundle of checks in a shared rules file and reference them like built-ins
 
 ```yaml
 # shared/rules.yaml
+version: "1.0"
 rules:
   - id: style-coStyleNo
     checks:
