@@ -5,6 +5,11 @@ export { logger } from "./logger.js";
 export { loadEnv, requireEnv } from "./env.js";
 export { stringifyValue } from "./stringify.js";
 export {
+  resolveContainedPath,
+  WorkspaceContainmentError,
+  type WorkspaceContainmentReason,
+} from "./workspace.js";
+export {
   ProgressReporter,
   createSilentProgress,
   type PhaseKind,
