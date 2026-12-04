@@ -20,6 +20,7 @@ import type { ColumnMeta } from "./staging/index.js";
 // effect" import required.
 import { SourceAdapterRegistry, type ExtractResult } from "./adapters/source/index.js";
 import { TargetAdapterRegistry, type LoadResult } from "./adapters/target/index.js";
+import { containPipelinePaths } from "./config/contain.js";
 import { ConfigLoader } from "./config/loader.js";
 import { isMultiSource } from "./config/schema.js";
 import type { Pipeline } from "./config/types.js";
@@ -37,6 +38,7 @@ import { ConfigError, PipelineDQError } from "./utils/errors.js";
 import { logger } from "./utils/logger.js";
 import { ProgressReporter, createSilentProgress } from "./utils/progress.js";
 import { stringifyValue } from "./utils/stringify.js";
+import { resolveContainedPath } from "./utils/workspace.js";
 
 // ── Phase 4a — Enrich phase injection hook ─────────────────────────────────
 //
@@ -99,6 +101,15 @@ export interface RunOverrides {
    */
   stagingDb?: string;
   /**
+   * Absolute workspace root (DAG-436). When set, the pipeline file, plugin
+   * dirs and every path the run reads or writes (sources, lookups, rules
+   * file, outputs, staging DB, state, summaries, target files) must resolve
+   * inside it, or the call fails with `WorkspaceContainmentError` before any
+   * I/O on that path. Unset (the CLI's case), nothing changes. A host that
+   * runs pipeline YAML it does not trust, such as sluice-mcp, sets this.
+   */
+  workspaceRoot?: string;
+  /**
    * Optional progress reporter. CLI callers pass a live reporter; library
    * callers (and tests) can omit it to get a silent no-op.
    */
@@ -118,6 +129,8 @@ export class PipelineRunner {
   protected prepResolver: PrepLookupResolver | undefined;
   protected prepEngine: PrepEngine | undefined;
   protected prepFirings: PrepFiringResult[] = [];
+  /** `RunOverrides.workspaceRoot` of the current run/profile call (DAG-436). */
+  protected workspaceRoot: string | undefined;
 
   constructor(ruleRegistry?: RuleRegistry, transformRegistry?: TransformRegistry) {
     this.ruleRegistry = ruleRegistry ?? new RuleRegistry();
@@ -195,9 +208,9 @@ export class PipelineRunner {
     // registered plugin ids, so anything registering rules has to have run by now
     // (DAG-344). Safe to reorder — loadAllPlugins reads only the yaml path and the
     // overrides, never the parsed config.
+    this.enterWorkspace(yamlPath, overrides);
     await this.loadAllPlugins(path.dirname(path.resolve(yamlPath)), overrides.pluginDirs ?? []);
-    const loaded = await ConfigLoader.load(yamlPath, { rules: this.ruleRegistry.list() });
-    const config = this.applyOverrides(loaded, overrides);
+    const config = await this.loadConfig(yamlPath, overrides);
     logger.info(
       { pipeline: config.pipeline.name, yaml: yamlPath, mode: config.run.mode },
       "pipeline: start",
@@ -214,7 +227,7 @@ export class PipelineRunner {
       throw new ConfigError("run.incrementalField is required for incremental pipelines");
     }
 
-    const outputDir = path.resolve(config.run.outputDir);
+    const outputDir = this.containedPath(config.run.outputDir);
     await fs.mkdir(outputDir, { recursive: true });
 
     const store = new StagingStore(this.resolveStagingDb(config));
@@ -411,9 +424,15 @@ export class PipelineRunner {
       : undefined;
     this.progress.startPhase("dq", phaseLabel, total !== undefined ? { total } : {});
     try {
-      const summary = await this.dqEngine.run(config, store, tableName, (rows) => {
+      const onProgress = (rows: number): void => {
         this.progress.update(rows);
-      });
+      };
+      // The root is passed only when set, so a run without one calls the engine
+      // exactly as before (DAG-436).
+      const summary =
+        this.workspaceRoot === undefined
+          ? await this.dqEngine.run(config, store, tableName, onProgress)
+          : await this.dqEngine.run(config, store, tableName, onProgress, this.workspaceRoot);
       logger.info(
         {
           rowsChecked: summary.rowsChecked,
@@ -569,9 +588,9 @@ export class PipelineRunner {
     load: LoadResult,
     enrichSummary?: EnrichSummary,
   ): Promise<string> {
-    const outputDir = path.resolve(config.run.outputDir);
+    const outputDir = this.containedPath(config.run.outputDir);
     await fs.mkdir(outputDir, { recursive: true });
-    const stateFilePath = path.join(outputDir, `${config.pipeline.name}-state.json`);
+    const stateFilePath = this.containedPath(outputDir, `${config.pipeline.name}-state.json`);
     const state: Record<string, unknown> = {
       pipeline: config.pipeline.name,
       lastRunAt: new Date().toISOString(),
@@ -611,9 +630,9 @@ export class PipelineRunner {
     // registered plugin ids, so anything registering rules has to have run by now
     // (DAG-344). Safe to reorder — loadAllPlugins reads only the yaml path and the
     // overrides, never the parsed config.
+    this.enterWorkspace(yamlPath, overrides);
     await this.loadAllPlugins(path.dirname(path.resolve(yamlPath)), overrides.pluginDirs ?? []);
-    const loaded = await ConfigLoader.load(yamlPath, { rules: this.ruleRegistry.list() });
-    const config = this.applyOverrides(loaded, overrides);
+    const config = await this.loadConfig(yamlPath, overrides);
     if (isMultiSource(config)) {
       throw new ConfigError(
         `Pipeline "${config.pipeline.name}" declares multiple sources. ` +
@@ -623,7 +642,7 @@ export class PipelineRunner {
     if (config.run.mode === "incremental" && !config.run.incrementalField) {
       throw new ConfigError("run.incrementalField is required for incremental pipelines");
     }
-    const outputDir = path.resolve(config.run.outputDir);
+    const outputDir = this.containedPath(config.run.outputDir);
     await fs.mkdir(outputDir, { recursive: true });
 
     const store = new StagingStore(this.resolveStagingDb(config));
@@ -657,7 +676,7 @@ export class PipelineRunner {
         extractResult.tableName,
         extractResult.columns,
       );
-      const profilePath = path.join(outputDir, `${config.pipeline.name}-profile.json`);
+      const profilePath = this.containedPath(outputDir, `${config.pipeline.name}-profile.json`);
       await fs.writeFile(profilePath, `${JSON.stringify(profile, null, 2)}\n`, "utf-8");
       logger.info({ profilePath, columns: profile.length }, "pipeline: profile complete");
 
@@ -714,6 +733,39 @@ export class PipelineRunner {
     return result;
   }
 
+  /**
+   * Record this call's workspace root and refuse a pipeline file or plugin dir
+   * outside it. Runs before plugins load, since loading a plugin runs its code.
+   */
+  protected enterWorkspace(yamlPath: string, overrides: RunOverrides): void {
+    this.workspaceRoot = overrides.workspaceRoot;
+    if (this.workspaceRoot === undefined) return;
+    resolveContainedPath(this.workspaceRoot, yamlPath);
+    for (const dir of overrides.pluginDirs ?? []) resolveContainedPath(this.workspaceRoot, dir);
+  }
+
+  /**
+   * Load the pipeline, apply the overrides, then contain every path field
+   * again: an override can replace `outputDir` or `stagingDb` (DAG-436).
+   */
+  protected async loadConfig(yamlPath: string, overrides: RunOverrides): Promise<Pipeline> {
+    const loaded = await ConfigLoader.load(
+      yamlPath,
+      { rules: this.ruleRegistry.list() },
+      { workspaceRoot: this.workspaceRoot },
+    );
+    return containPipelinePaths(this.applyOverrides(loaded, overrides), this.workspaceRoot);
+  }
+
+  /**
+   * Resolve a run-time path (joining `segments`) and, under a workspace root,
+   * check it is inside. Following links here is what stops a link planted in
+   * `outputDir` from redirecting a derived file such as the state JSON.
+   */
+  protected containedPath(...segments: string[]): string {
+    return resolveContainedPath(this.workspaceRoot, path.join(...segments));
+  }
+
   protected applyOverrides(config: Pipeline, overrides: RunOverrides): Pipeline {
     if (Object.keys(overrides).length === 0) return config;
     const run = { ...config.run };
@@ -727,14 +779,15 @@ export class PipelineRunner {
   protected resolveStagingDb(config: Pipeline): string {
     if (config.run.stagingDb) return config.run.stagingDb;
     if (config.run.dryRun) return ":memory:";
-    return path.join(path.resolve(config.run.outputDir), `${config.pipeline.name}.duckdb`);
+    return this.containedPath(config.run.outputDir, `${config.pipeline.name}.duckdb`);
   }
 
   protected async resolveIncrementalSince(config: Pipeline): Promise<string> {
     if (config.run.incrementalSince) return config.run.incrementalSince;
 
-    const statePath = path.join(
-      path.resolve(config.run.outputDir),
+    // Outside the try: a refused path must fail the run, not read as "no state".
+    const statePath = this.containedPath(
+      config.run.outputDir,
       `${config.pipeline.name}-state.json`,
     );
 
@@ -937,13 +990,9 @@ export class PipelineRunner {
       runAt: new Date().toISOString(),
       firings: this.prepFirings,
     };
-    const defaultPath = path.join(
-      path.resolve(config.run.outputDir),
-      `${config.pipeline.name}-prep-summary.json`,
-    );
     const summaryPath = config.prep?.summaryFile
-      ? path.resolve(config.prep.summaryFile)
-      : defaultPath;
+      ? this.containedPath(config.prep.summaryFile)
+      : this.containedPath(config.run.outputDir, `${config.pipeline.name}-prep-summary.json`);
     await fs.mkdir(path.dirname(summaryPath), { recursive: true });
     await fs.writeFile(summaryPath, `${JSON.stringify(summary, null, 2)}\n`, "utf-8");
     logger.info(

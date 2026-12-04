@@ -19,6 +19,7 @@ import type { RuleRegistry } from "../plugins/registry.js";
 import { StagingStore, quoteIdent } from "../staging/index.js";
 import { ConfigError } from "../utils/errors.js";
 import { stringifyValue } from "../utils/stringify.js";
+import { resolveContainedPath } from "../utils/workspace.js";
 import { writeRejectionCsv, writeSummaryJson } from "./reporter.js";
 import { BUILT_IN_RULES } from "./rules/index.js";
 import type { Rule, RuleViolation } from "./rules/types.js";
@@ -32,6 +33,7 @@ export class DQEngine {
     store: StagingStore,
     tableName = "stg_raw",
     onProgress?: (rows: number) => void,
+    workspaceRoot?: string,
   ): Promise<DQSummary> {
     const rules = config.dq.rules;
 
@@ -114,10 +116,17 @@ export class DQEngine {
     if (onProgress) onProgress(rowsChecked);
 
     // ── Write reports ──
-    const outputDir = path.resolve(config.run.outputDir);
-    const rejectionFile =
-      config.dq.rejectionFile ?? path.join(outputDir, `${config.pipeline.name}-rejected.csv`);
-    const summaryFile = path.join(outputDir, `${config.pipeline.name}-dq-summary.json`);
+    // Under a workspace root every report path is checked at the point of use,
+    // links included, so a link inside outputDir cannot redirect it (DAG-436).
+    const outputDir = resolveContainedPath(workspaceRoot, config.run.outputDir);
+    const rejectionFile = resolveContainedPath(
+      workspaceRoot,
+      config.dq.rejectionFile ?? path.join(outputDir, `${config.pipeline.name}-rejected.csv`),
+    );
+    const summaryFile = resolveContainedPath(
+      workspaceRoot,
+      path.join(outputDir, `${config.pipeline.name}-dq-summary.json`),
+    );
 
     await writeRejectionCsv(rejectionFile, violations);
 

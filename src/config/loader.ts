@@ -14,6 +14,8 @@ import { TargetAdapterRegistry } from "../adapters/target/index.js";
 import { ConfigError } from "../utils/errors.js";
 import { logger } from "../utils/logger.js";
 import { requireEnv } from "../utils/env.js";
+import { resolveContainedPath } from "../utils/workspace.js";
+import { containPipelinePaths } from "./contain.js";
 
 /**
  * Ids contributed by plugins, which the config schema cannot know about.
@@ -31,8 +33,27 @@ export interface KnownPluginIds {
   rules?: Iterable<string>;
 }
 
+/** Options for {@link ConfigLoader.load}. */
+export interface LoadOptions {
+  /**
+   * Absolute workspace root (DAG-436). When set, the pipeline file, its
+   * `dq.rulesFile` and every path field in the parsed config must resolve
+   * inside it, or the load fails with `WorkspaceContainmentError`; the
+   * returned config carries those fields as absolute paths. Unset (the CLI's
+   * case): nothing is checked and nothing is rewritten.
+   */
+  workspaceRoot?: string | undefined;
+}
+
 export class ConfigLoader {
-  static async load(yamlPath: string, known: KnownPluginIds = {}): Promise<Pipeline> {
+  static async load(
+    yamlPath: string,
+    known: KnownPluginIds = {},
+    options: LoadOptions = {},
+  ): Promise<Pipeline> {
+    const { workspaceRoot } = options;
+    if (workspaceRoot) resolveContainedPath(workspaceRoot, yamlPath);
+
     // 1. Read file
     let raw: string;
     try {
@@ -61,7 +82,12 @@ export class ConfigLoader {
 
     // 4. Expand composite DQ rules (rulesFile → built-in checks) and reject any
     //    check id that is neither built-in, composite, nor plugin-registered.
-    parsed = await expandCompositeRules(parsed, yamlPath, new Set(known.rules ?? []));
+    parsed = await expandCompositeRules(
+      parsed,
+      yamlPath,
+      new Set(known.rules ?? []),
+      workspaceRoot,
+    );
 
     // 5. Validate with Zod schema (let ZodError propagate to the caller)
     const pipeline = PipelineSchema.parse(parsed);
@@ -74,7 +100,8 @@ export class ConfigLoader {
     //    rather than at connect() after the whole run has been paid for.
     validateTargetConfig(pipeline);
 
-    return pipeline;
+    // 8. Under a workspace root, every path field must stay inside it (DAG-436).
+    return containPipelinePaths(pipeline, workspaceRoot);
   }
 }
 
@@ -98,6 +125,7 @@ async function expandCompositeRules(
   raw: unknown,
   pipelineYamlPath: string,
   knownRuleIds: ReadonlySet<string>,
+  workspaceRoot: string | undefined,
 ): Promise<unknown> {
   const obj = raw as Record<string, unknown>;
   const dq = obj["dq"] as Record<string, unknown> | undefined;
@@ -107,7 +135,12 @@ async function expandCompositeRules(
   const compositeMap = new Map<string, readonly unknown[]>();
 
   if (typeof rulesFileRel === "string" && rulesFileRel !== "") {
-    const rulesFilePath = path.resolve(path.dirname(pipelineYamlPath), rulesFileRel);
+    // Checked before the read, so a refused path reveals neither its existence
+    // nor its content through the errors below (DAG-436).
+    const rulesFilePath = resolveContainedPath(
+      workspaceRoot,
+      path.resolve(path.dirname(pipelineYamlPath), rulesFileRel),
+    );
 
     let rulesFileContent: string;
     try {

@@ -5,7 +5,6 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { type ExtractResult } from "./adapters/source/index.js";
-import { ConfigLoader } from "./config/loader.js";
 import { isMultiSource, type MultiSourceEntry, type Pipeline } from "./config/types.js";
 import type { DQSummary } from "./dq/index.js";
 import type { EnrichSummary } from "./enrich/types.js";
@@ -67,9 +66,9 @@ export class MultiSourcePipelineRunner extends PipelineRunner {
     // registered plugin ids, so anything registering rules has to have run by now
     // (DAG-344). Safe to reorder — loadAllPlugins reads only the yaml path and the
     // overrides, never the parsed config.
+    this.enterWorkspace(yamlPath, overrides);
     await this.loadAllPlugins(path.dirname(path.resolve(yamlPath)), overrides.pluginDirs ?? []);
-    const loaded = await ConfigLoader.load(yamlPath, { rules: this.ruleRegistry.list() });
-    const config = this.applyOverrides(loaded, overrides);
+    const config = await this.loadConfig(yamlPath, overrides);
 
     if (!isMultiSource(config)) {
       throw new ConfigError(
@@ -80,7 +79,7 @@ export class MultiSourcePipelineRunner extends PipelineRunner {
       throw new ConfigError("incremental mode is not implemented for multi-source profile");
     }
 
-    const outputDir = path.resolve(config.run.outputDir);
+    const outputDir = this.containedPath(config.run.outputDir);
     await fs.mkdir(outputDir, { recursive: true });
 
     const store = new StagingStore(this.resolveStagingDb(config));
@@ -105,7 +104,7 @@ export class MultiSourcePipelineRunner extends PipelineRunner {
 
       const mergedColumns = asColumns(await store.columnNames("stg_merged"));
       const profile = await this.buildProfileFromTable(store, "stg_merged", mergedColumns);
-      const profilePath = path.join(outputDir, `${config.pipeline.name}-profile.json`);
+      const profilePath = this.containedPath(outputDir, `${config.pipeline.name}-profile.json`);
       await fs.writeFile(profilePath, `${JSON.stringify(profile, null, 2)}\n`, "utf-8");
       logger.info({ profilePath, columns: profile.length }, "pipeline: profile complete");
 
@@ -149,9 +148,9 @@ export class MultiSourcePipelineRunner extends PipelineRunner {
     // registered plugin ids, so anything registering rules has to have run by now
     // (DAG-344). Safe to reorder — loadAllPlugins reads only the yaml path and the
     // overrides, never the parsed config.
+    this.enterWorkspace(yamlPath, overrides);
     await this.loadAllPlugins(path.dirname(path.resolve(yamlPath)), overrides.pluginDirs ?? []);
-    const loaded = await ConfigLoader.load(yamlPath, { rules: this.ruleRegistry.list() });
-    const config = this.applyOverrides(loaded, overrides);
+    const config = await this.loadConfig(yamlPath, overrides);
 
     if (!isMultiSource(config)) {
       throw new ConfigError(
@@ -164,7 +163,7 @@ export class MultiSourcePipelineRunner extends PipelineRunner {
       );
     }
 
-    const outputDir = path.resolve(config.run.outputDir);
+    const outputDir = this.containedPath(config.run.outputDir);
     await fs.mkdir(outputDir, { recursive: true });
 
     const store = new StagingStore(this.resolveStagingDb(config));
@@ -353,9 +352,9 @@ export class MultiSourcePipelineRunner extends PipelineRunner {
     load: LoadResult,
     enrichSummary?: EnrichSummary,
   ): Promise<string> {
-    const outputDir = path.resolve(config.run.outputDir);
+    const outputDir = this.containedPath(config.run.outputDir);
     await fs.mkdir(outputDir, { recursive: true });
-    const stateFilePath = path.join(outputDir, `${config.pipeline.name}-state.json`);
+    const stateFilePath = this.containedPath(outputDir, `${config.pipeline.name}-state.json`);
 
     const sourcesBlock = Object.fromEntries(
       this.sourceExtracts.map((s) => [
@@ -507,8 +506,9 @@ export class MultiSourcePipelineRunner extends PipelineRunner {
   ): Promise<string> {
     if (config.run.incrementalSince) return config.run.incrementalSince;
 
-    const statePath = path.join(
-      path.resolve(config.run.outputDir),
+    // Outside the try: a refused path must fail the run, not read as "no state".
+    const statePath = this.containedPath(
+      config.run.outputDir,
       `${config.pipeline.name}-state.json`,
     );
     try {
