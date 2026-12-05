@@ -205,14 +205,17 @@ import type {
   TransformRegistry,
   MergeStrategyRegistry,
 } from "@caracal-lynx/sluice";
+// Each rule's `id` matches its export name. Rule ids share one namespace with
+// the built-in checks, so the stricter postcode rule here is `ukPostcodeStrict`:
+// `ukPostcode` is already a built-in.
 import { ukVatNumber } from "./rules/uk-vat-number.js";
-import { ukPostcode } from "./rules/uk-postcode-strict.js";
+import { ukPostcodeStrict } from "./rules/uk-postcode-strict.js";
 import { sortCodeAccount } from "./rules/sort-code-account.js";
 
 export const plugin: PluginPackage = {
   register(rules: RuleRegistry, transforms: TransformRegistry, options, merges) {
     rules.register(ukVatNumber);
-    rules.register(ukPostcode);
+    rules.register(ukPostcodeStrict);
     rules.register(sortCodeAccount);
     // transforms.register(...) and merges?.register(...) work the same way
   },
