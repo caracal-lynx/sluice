@@ -1,5 +1,21 @@
 # @caracal-lynx/sluice
 
+## 0.15.0
+
+### Minor Changes
+
+- [#300](https://github.com/caracal-lynx/data-gubbins/pull/300) [`c644773`](https://github.com/caracal-lynx/data-gubbins/commit/c644773075116defe6bce0d86d85a802a48ab98c) Thanks [@michaelscott-1963](https://github.com/michaelscott-1963)! - New optional `workspaceRoot` for hosts that run pipeline YAML they do not fully trust (DAG-436). Pass it to `ConfigLoader.load(yaml, known, { workspaceRoot })` or in `RunOverrides` for `PipelineRunner` / `MultiSourcePipelineRunner` `run()` and `profile()`. With a root, every path the pipeline names must resolve inside it, or the call fails with `WorkspaceContainmentError` before that path is read or written: the pipeline file, plugin dirs, `source.file`, `sources[].file`, `transform.lookups[].source.file`, `prep.lookups[].source.file`, `dq.rulesFile`, `dq.rejectionFile`, `prep.summaryFile`, `run.outputDir` (and the state, profile, DQ summary, rejection, prep summary and DuckDB files written under it), `run.stagingDb`, `target.output` and `target.template`. The check runs again after run overrides are applied. Links are followed, and error messages contain no paths. `containPipelinePaths(config, workspaceRoot)` is exported for hosts that load configs themselves. Without a root nothing changes: no path is checked or rewritten.
+
+- [#298](https://github.com/caracal-lynx/data-gubbins/pull/298) [`095659e`](https://github.com/caracal-lynx/data-gubbins/commit/095659e0cff682093970b15338a83ffb7113ae7c) Thanks [@michaelscott-1963](https://github.com/michaelscott-1963)! - sluice's logs no longer carry the machine's hostname, process id or absolute paths (DAG-439). Run logs get pasted into support tickets and bug reports, and kept as CI artifacts, where nothing scans them.
+  
+  - **`hostname` and `pid` are gone from every log record.** If you parse sluice's JSON logs and read either field, it is no longer there.
+  - **Unless debug is on, absolute paths are rewritten.** This covers log messages, logged fields and serialised errors (message, stack trace, `path`, causes). A path under the working directory becomes relative to it. A path inside sluice's own install becomes `<sluice>/…`. Any other path keeps only its last segment, as `<path>/file.csv`. A path containing a space is rewritten only up to the space.
+  - **With `--log-level debug` or `LOG_LEVEL=debug`, records are written unchanged,** full paths included. `--silent` forces the level to `error`, so it turns debug off.
+
+### Patch Changes
+
+- [#302](https://github.com/caracal-lynx/data-gubbins/pull/302) [`8ba67b1`](https://github.com/caracal-lynx/data-gubbins/commit/8ba67b1c5d5eefc06b54fb72ff93bdbd2266f444) Thanks [@michaelscott-1963](https://github.com/michaelscott-1963)! - PLUGINS.md's Tier 3 worked example no longer registers a rule named `ukPostcode` (DAG-399). That id belongs to a built-in check, and the DQ engine looks up built-ins before plugin rules, so a copied plugin rule with that name was never called. The example's stricter postcode rule is now `ukPostcodeStrict`, and a test loads the example as written and checks that each rule it registers is the one that runs.
+
 ## 0.14.0
 
 ### Minor Changes
