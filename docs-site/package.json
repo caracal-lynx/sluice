@@ -14,7 +14,8 @@
     "astro": "astro",
     "gen": "tsx scripts/sync-changelog.ts && tsx scripts/generate-schema-reference.ts",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test scripts/*.test.ts"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.43.0",
@@ -30,7 +31,6 @@
     "tsx": "catalog:",
     "typescript": "catalog:",
     "typescript-eslint": "catalog:",
-    "zod": "^3.25.76",
-    "zod-to-json-schema": "^3.25.2"
+    "zod": "^3.25.76"
   }
 }

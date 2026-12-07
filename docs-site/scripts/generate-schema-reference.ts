@@ -13,13 +13,15 @@
  * Run via:
  *   npx tsx scripts/generate-schema-reference.ts
  *
- * The prebuild/predev hook in package.json runs this automatically.
+ * The prebuild/predev hook in package.json runs this automatically. The Zod
+ * walk lives in schema-walker.ts and throws on any shape it does not
+ * recognise, so an unsupported schema fails the docs build (DAG-402).
  */
 
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { z, type ZodTypeAny } from "zod";
+import type { ZodTypeAny } from "zod";
 
 import {
   DqSchema,
@@ -32,6 +34,7 @@ import {
   TargetSchema,
   TransformSchema,
 } from "../../src/config/schema.ts";
+import { objectRows, type FieldRow } from "./schema-walker.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const OUTPUT_PATH = join(
@@ -43,142 +46,6 @@ const OUTPUT_PATH = join(
   "reference",
   "pipeline-yaml.mdx",
 );
-
-interface FieldRow {
-  name: string;
-  type: string;
-  required: string;
-  default: string;
-  description: string;
-}
-
-/** Unwrap ZodOptional / ZodDefault wrappers to reveal the inner schema. */
-function unwrap(schema: ZodTypeAny): {
-  inner: ZodTypeAny;
-  isOptional: boolean;
-  defaultValue: unknown;
-  description: string | undefined;
-} {
-  let inner: ZodTypeAny = schema;
-  let isOptional = false;
-  let defaultValue: unknown = undefined;
-  let description: string | undefined = (schema._def as { description?: string }).description;
-
-  while (true) {
-    const def = inner._def as {
-      typeName?: string;
-      innerType?: ZodTypeAny;
-      defaultValue?: () => unknown;
-      description?: string;
-    };
-    if (!description && def.description) description = def.description;
-    if (def.typeName === "ZodOptional") {
-      isOptional = true;
-      inner = def.innerType!;
-    } else if (def.typeName === "ZodDefault") {
-      defaultValue = def.defaultValue?.();
-      inner = def.innerType!;
-    } else if (def.typeName === "ZodEffects") {
-      // .refine() wraps in ZodEffects — the underlying schema is in `schema`
-      const eff = def as unknown as { schema: ZodTypeAny };
-      inner = eff.schema;
-    } else {
-      break;
-    }
-  }
-  return { inner, isOptional, defaultValue, description };
-}
-
-/** Render a Zod type as a short, human-readable type string. */
-function renderType(schema: ZodTypeAny): string {
-  const def = schema._def as {
-    typeName?: string;
-    values?: unknown[];
-    type?: ZodTypeAny;
-    valueType?: ZodTypeAny;
-    options?: ZodTypeAny[];
-  };
-  switch (def.typeName) {
-    case "ZodString":
-      return "string";
-    case "ZodNumber":
-      return "number";
-    case "ZodBoolean":
-      return "boolean";
-    case "ZodEnum": {
-      const vals = def.values as readonly string[];
-      return vals.map((v) => `\`${v}\``).join(" \\| ");
-    }
-    case "ZodLiteral": {
-      const lit = (def as unknown as { value: unknown }).value;
-      return `\`${JSON.stringify(lit)}\``;
-    }
-    case "ZodArray": {
-      // Unwrap ZodEffects/ZodOptional/ZodDefault around the inner type so refined
-      // arrays don't render as "ZodEffects[]".
-      const { inner: arrInner } = unwrap(def.type!);
-      return `${renderType(arrInner)}[]`;
-    }
-    case "ZodRecord":
-      // Backtick-wrap so MDX doesn't try to parse `<string` as a JSX
-      // tag opener. Markdown table cells happily render inline-code.
-      return `\`Record<string, ${renderType(def.valueType!)}>\``;
-    case "ZodUnion": {
-      const parts = (def.options ?? []).map(renderType);
-      return parts.join(" \\| ");
-    }
-    case "ZodObject":
-      return "object";
-    case "ZodUnknown":
-      return "unknown";
-    case "ZodAny":
-      return "any";
-    case "ZodNull":
-      return "null";
-    default:
-      return def.typeName ?? "unknown";
-  }
-}
-
-/** Render the default value in a way that's safe inside a Markdown table cell. */
-function renderDefault(value: unknown): string {
-  if (value === undefined) return "—";
-  if (value === "") return '`""`';
-  if (typeof value === "string") return `\`"${value}"\``;
-  if (typeof value === "object") return `\`${JSON.stringify(value)}\``;
-  // `unknown` does not narrow by exclusion, so the remaining primitives are
-  // listed explicitly rather than handed to String() — a symbol or function
-  // would stringify to noise, and @typescript-eslint/no-base-to-string is
-  // right to refuse it. In practice `unwrap()` has already invoked ZodDefault's
-  // thunk, and the schema it walks is JSON-shaped, so only these three can
-  // reach here.
-  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
-    return `\`${String(value)}\``;
-  }
-  // Deliberately not "—": that means "no default", and rendering an
-  // unrepresentable default as "no default" would be a quiet lie in published
-  // documentation. If this ever appears, the schema grew a default shape this
-  // generator does not handle.
-  return "`(unrepresentable default)`";
-}
-
-/** Walk a ZodObject and produce one row per field. */
-function objectRows(schema: ZodTypeAny): FieldRow[] {
-  const { inner } = unwrap(schema);
-  const def = inner._def as { typeName?: string; shape?: () => Record<string, ZodTypeAny> };
-  if (def.typeName !== "ZodObject" || !def.shape) return [];
-  const shape = def.shape();
-  return Object.entries(shape).map(([name, fieldSchema]) => {
-    const { inner: fInner, isOptional, defaultValue, description } = unwrap(fieldSchema);
-    return {
-      name,
-      type: renderType(fInner),
-      required: isOptional || defaultValue !== undefined ? "no" : "yes",
-      default: renderDefault(defaultValue),
-      description: description ?? "",
-    };
-  });
-}
 
 /**
  * Escape a value for a GFM table cell.
@@ -374,6 +241,3 @@ const body = HEADER + "\n" + sections.join("\n---\n\n") + "\n" + FOOTER;
 mkdirSync(dirname(OUTPUT_PATH), { recursive: true });
 writeFileSync(OUTPUT_PATH, body, "utf-8");
 console.log(`✓ Wrote ${OUTPUT_PATH}`);
-
-// Type guard so `z` is reachable in case the bundler tree-shakes the import.
-void z;
