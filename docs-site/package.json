@@ -31,6 +31,6 @@
     "tsx": "catalog:",
     "typescript": "catalog:",
     "typescript-eslint": "catalog:",
-    "zod": "^3.25.76"
+    "zod": "catalog:"
   }
 }

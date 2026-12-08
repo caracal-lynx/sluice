@@ -139,7 +139,7 @@ const SourceBaseSchema = z.object({
     ),
   endpoint: z.string().optional().describe("Full URL for the `rest` adapter. Required for `rest`."),
   headers: z
-    .record(z.string())
+    .record(z.string(), z.string())
     .optional()
     .describe("Optional HTTP headers, applied to every request from the `rest` adapter."),
   delimiter: z
@@ -244,7 +244,7 @@ const EnrichLookupSchema = z.object({
   preValidate: z.string().optional(),
   onError: z.enum(["flag", "skip", "fail"]).optional(),
   cache: z.boolean().optional(),
-  options: z.record(z.unknown()).optional(),
+  options: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const EnrichSchema = z.object({
@@ -402,7 +402,7 @@ const FieldMappingSchema = z
       ),
     // Phase 2:
     customOp: z.string().optional(),
-    options: z.record(z.unknown()).optional(),
+    options: z.record(z.string(), z.unknown()).optional(),
   })
   .refine((m) => m.type !== "custom" || !!m.customOp, {
     message: "type: custom requires customOp to be set",
@@ -667,7 +667,7 @@ export const MultiSourceEntrySchema = SourceBaseSchema.extend({
       "Positive integer priority. Lower priority = higher precedence in `coalesce` and `priority-override` strategies.",
     ),
   rename: z
-    .record(z.string())
+    .record(z.string(), z.string())
     .optional()
     .describe(
       'Optional rename map `{ "old column": "new column" }` applied in-place after extract. Useful for harmonising CSV/XLSX column headers; SQL/REST sources should rename in the query instead.',
@@ -697,7 +697,10 @@ export const PipelineSchema = z
     dq: DqSchema,
     transform: TransformSchema,
     target: TargetSchema,
-    run: RunSchema.default({}),
+    // `prefault`, not `default`: zod 4's `.default()` returns its value as-is without parsing it,
+    // so `.default({})` would hand the runner an empty object with none of RunSchema's own defaults.
+    // `.prefault()` parses the value, which is what zod 3's `.default({})` did (DAG-221).
+    run: RunSchema.prefault({}),
   })
   .strict()
   .refine(
@@ -747,7 +750,7 @@ export const ToolkitConfigSchema = z.object({
     .array(
       z.object({
         package: z.string(),
-        options: z.record(z.unknown()).optional(),
+        options: z.record(z.string(), z.unknown()).optional(),
       }),
     )
     .default([]),

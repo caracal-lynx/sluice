@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 // node:test's describe/it return promises the runner tracks itself, so each
 // call is marked oid for no-floating-promises.
 import { describe, it } from "node:test";
-import { z, type ZodTypeAny } from "zod";
+import { z, type ZodType } from "zod";
 
 import {
   DqSchema,
@@ -28,15 +28,16 @@ import {
 import { objectRows, renderDefault, renderType, SchemaWalkError, unwrap } from "./schema-walker.ts";
 
 /**
- * Builds a value with a hand-made `_def`, standing in for a shape a future Zod
- * release might produce. The walker reads only `_def`, so this is all it sees.
+ * Builds a value with a hand-made `_zod.def`, standing in for a shape a future
+ * Zod release might produce. The walker reads only `_zod.def` (plus the public
+ * `description` getter, which a fake lacks), so this is all it sees.
  */
-function fakeSchema(def: Record<string, unknown>): { _def: Record<string, unknown> } {
-  return { _def: def };
+function fakeSchema(def: Record<string, unknown>): { _zod: { def: Record<string, unknown> } } {
+  return { _zod: { def } };
 }
 
 void describe("objectRows on sluice's real config schemas", () => {
-  const sections: Record<string, ZodTypeAny> = {
+  const sections: Record<string, ZodType> = {
     SourceSchema,
     MultiSourceEntrySchema,
     MergeSchema,
@@ -64,71 +65,131 @@ void describe("supported shapes render", () => {
     assert.equal(renderType(z.enum(["a", "b"])), "`a` \\| `b`");
     assert.equal(renderType(z.literal("x")), '`"x"`');
     assert.equal(renderType(z.array(z.string().refine((s) => s.length > 0))), "string[]");
-    assert.equal(renderType(z.record(z.number())), "`Record<string, number>`");
+    assert.equal(renderType(z.record(z.string(), z.number())), "`Record<string, number>`");
     assert.equal(renderType(z.union([z.string(), z.number()])), "string \\| number");
   });
 
   void it("unwraps optional, default and refine, keeping the outer description", () => {
-    const result = unwrap(z.string().optional().default("x").describe("outer"));
+    const result = unwrap(
+      z
+        .string()
+        .refine((s) => s.length > 0)
+        .optional()
+        .default("x")
+        .describe("outer"),
+    );
     assert.equal(renderType(result.inner), "string");
     assert.equal(result.isOptional, true);
     assert.equal(result.defaultValue, "x");
     assert.equal(result.description, "outer");
   });
+
+  void it("takes the inner description when the wrapper has none", () => {
+    assert.equal(unwrap(z.string().describe("inner").optional()).description, "inner");
+  });
+
+  void it("reports a prefault's value as the default an omitted key takes", () => {
+    // PipelineSchema's `run` key is RunSchema.prefault({}) (DAG-221).
+    const result = unwrap(z.object({ a: z.number().default(1) }).prefault({}));
+    assert.deepEqual(result.defaultValue, {});
+    assert.equal(renderType(result.inner), "object");
+  });
+
+  void it("renders a defaulted object-valued field as not required", () => {
+    const [row] = objectRows(z.object({ run: RunSchema.prefault({}) }));
+    assert.deepEqual(row, {
+      name: "run",
+      type: "object",
+      required: "no",
+      default: "`{}`",
+      description: "",
+    });
+  });
 });
 
 void describe("unrecognised shapes throw", () => {
   void it("throws on a real Zod type the walker does not handle", () => {
-    // ZodNullable is a real Zod v3 type that none of sluice's schemas use yet.
-    // Adding one to a schema must fail the build, not print "ZodNullable".
+    // `nullable` is a real Zod type that none of sluice's schemas use yet.
+    // Adding one to a schema must fail the build, not print "nullable".
     assert.throws(() => objectRows(z.object({ field: z.string().nullable() })), SchemaWalkError);
   });
 
-  void it("throws on an unknown typeName", () => {
-    assert.throws(() => renderType(fakeSchema({ typeName: "ZodFutureThing" })), {
+  void it("throws on a transform, which Zod v4 builds as a pipe", () => {
+    assert.throws(() => renderType(z.string().transform((s) => s.length)), {
       name: "SchemaWalkError",
-      message: /unsupported Zod type `ZodFutureThing`/,
+      message: /unsupported Zod type `pipe`/,
     });
   });
 
-  void it("throws on a Zod v4-style _def with no typeName", () => {
-    // Zod v4 replaced `_def.typeName` with `_def.type`.
-    assert.throws(() => unwrap(fakeSchema({ type: "string" })), SchemaWalkError);
-    assert.throws(() => renderType(fakeSchema({ type: "string" })), SchemaWalkError);
+  void it("throws on an enum-keyed record, which Zod v4 makes exhaustive", () => {
+    assert.throws(() => renderType(z.record(z.enum(["a"]), z.string())), {
+      name: "SchemaWalkError",
+      message: /unsupported key type `enum`/,
+    });
   });
 
-  void it("throws on a value with no _def at all", () => {
+  void it("throws on an unknown type", () => {
+    assert.throws(() => renderType(fakeSchema({ type: "futureThing" })), {
+      name: "SchemaWalkError",
+      message: /unsupported Zod type `futureThing`/,
+    });
+  });
+
+  void it("throws on a Zod v3-style schema", () => {
+    // Zod v3 kept `_def.typeName` on the schema itself; v4 moved to `_zod.def.type`.
+    const v3Shaped = { _def: { typeName: "ZodString" } };
+    assert.throws(() => unwrap(v3Shaped), SchemaWalkError);
+    assert.throws(() => renderType(v3Shaped), SchemaWalkError);
+    assert.throws(() => renderType(fakeSchema({ typeName: "ZodString" })), {
+      name: "SchemaWalkError",
+      message: /`_zod.def.type` is missing/,
+    });
+  });
+
+  void it("throws on a value with no _zod.def at all", () => {
     assert.throws(() => renderType({}), SchemaWalkError);
+    assert.throws(() => renderType({ _zod: {} }), SchemaWalkError);
   });
 
-  void it("throws when a wrapper's inner schema is missing", () => {
-    assert.throws(() => unwrap(fakeSchema({ typeName: "ZodOptional" })), SchemaWalkError);
+  void it("throws when a wrapper's inner schema or default is missing", () => {
+    assert.throws(() => unwrap(fakeSchema({ type: "optional" })), SchemaWalkError);
     assert.throws(
-      () => unwrap(fakeSchema({ typeName: "ZodDefault", innerType: z.string() })),
+      () => unwrap(fakeSchema({ type: "default", innerType: z.string() })),
+      SchemaWalkError,
+    );
+    assert.throws(
+      () => unwrap(fakeSchema({ type: "prefault", innerType: z.string() })),
+      SchemaWalkError,
+    );
+    assert.throws(
+      () => unwrap(fakeSchema({ type: "default", defaultValue: "x" })),
       SchemaWalkError,
     );
   });
 
   void it("throws when a container's fields have the wrong shape", () => {
+    assert.throws(() => renderType(fakeSchema({ type: "enum", entries: "a" })), SchemaWalkError);
+    assert.throws(() => renderType(fakeSchema({ type: "enum", entries: {} })), SchemaWalkError);
     assert.throws(
-      () => renderType(fakeSchema({ typeName: "ZodEnum", values: "a" })),
+      () => renderType(fakeSchema({ type: "enum", entries: { a: 1 } })),
       SchemaWalkError,
     );
+    assert.throws(() => renderType(fakeSchema({ type: "union", options: [] })), SchemaWalkError);
+    assert.throws(() => renderType(fakeSchema({ type: "array" })), SchemaWalkError);
+    assert.throws(() => renderType(fakeSchema({ type: "record" })), SchemaWalkError);
     assert.throws(
-      () => renderType(fakeSchema({ typeName: "ZodUnion", options: [] })),
+      () => renderType(fakeSchema({ type: "record", keyType: z.string() })),
       SchemaWalkError,
     );
-    assert.throws(() => renderType(fakeSchema({ typeName: "ZodArray" })), SchemaWalkError);
-    assert.throws(() => renderType(fakeSchema({ typeName: "ZodRecord" })), SchemaWalkError);
-    assert.throws(() => renderType(fakeSchema({ typeName: "ZodLiteral" })), SchemaWalkError);
+    assert.throws(() => renderType(fakeSchema({ type: "literal" })), SchemaWalkError);
   });
 
   void it("throws when a section is not an object schema", () => {
     assert.throws(() => objectRows(z.string()), {
       name: "SchemaWalkError",
-      message: /expected a ZodObject, got `ZodString`/,
+      message: /expected an object schema, got `string`/,
     });
-    assert.throws(() => objectRows(fakeSchema({ typeName: "ZodObject" })), SchemaWalkError);
+    assert.throws(() => objectRows(fakeSchema({ type: "object" })), SchemaWalkError);
   });
 
   void it("throws on a default it cannot represent", () => {

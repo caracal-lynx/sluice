@@ -21,7 +21,7 @@
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ZodTypeAny } from "zod";
+import type { ZodType } from "zod";
 
 import {
   DqSchema,
@@ -56,7 +56,7 @@ const OUTPUT_PATH = join(
  * delimiter, silently breaking the column.
  *
  * Only `description` goes through here. `renderType` deliberately emits `\|` to
- * join union/enum members (see ZodEnum/ZodUnion), so escaping the type column
+ * join union/enum members (see the enum/union cases), so escaping the type column
  * would double-escape it.
  */
 function escapeCell(value: string): string {
@@ -75,7 +75,7 @@ function renderTable(rows: FieldRow[]): string {
   return header + body + "\n";
 }
 
-function renderSection(heading: string, intro: string, schema: ZodTypeAny): string {
+function renderSection(heading: string, intro: string, schema: ZodType): string {
   const rows = objectRows(schema);
   return `## ${heading}\n\n${intro}\n\n${renderTable(rows)}\n`;
 }

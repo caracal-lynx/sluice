@@ -68,6 +68,24 @@ describe("PipelineSchema", () => {
       expect(result.run.outputDir).toBe("./output");
     });
 
+    it("fills EVERY run default when run is omitted, not just an empty object", () => {
+      // Zod 4's `.default({})` returns `{}` unparsed; `run` uses `.prefault({})` so the
+      // nested defaults still apply, as zod 3's `.default({})` did (DAG-221).
+      const result = PipelineSchema.parse(minimal);
+      expect(result.run).toEqual({
+        mode: "full",
+        batchSize: 500,
+        onError: "continue",
+        logLevel: "info",
+        dryRun: false,
+        outputDir: "./output",
+        stagingDb: "",
+        enrichConcurrency: 5,
+        enrichTimeoutMs: 5000,
+        enrichMaxRetries: 3,
+      });
+    });
+
     it("applies source defaults", () => {
       const result = PipelineSchema.parse(minimal);
       expect(result.source.delimiter).toBe(",");

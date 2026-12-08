@@ -1,15 +1,26 @@
 /**
- * Walks sluice's Zod v3 config schemas to build the rows of the Pipeline YAML
+ * Walks sluice's Zod v4 config schemas to build the rows of the Pipeline YAML
  * reference page. Used by generate-schema-reference.ts.
  *
- * It reads Zod's internal `_def` objects, not a public API, so a Zod upgrade
+ * It reads Zod's internal `_zod.def` objects, not a public API, so a Zod upgrade
  * can change the shapes it relies on. Any shape it does not recognise THROWS a
  * SchemaWalkError. The docs build runs the generator (prebuild), so an
  * unrecognised shape fails the build rather than publishing a reference page
- * that says "unknown" or prints a raw Zod class name (DAG-402).
+ * that says "unknown" or prints a raw Zod type name (DAG-402).
+ *
+ * Ported from Zod v3's `_def.typeName` to Zod v4's `_zod.def.type` under DAG-221.
+ * `z.toJSONSchema()` was considered and rejected: the page renders Zod-level
+ * concepts (the default a key takes when omitted, "required" meaning "neither
+ * optional nor defaulted"), and recovering those from JSON Schema would mean a
+ * second walker over a format that has its own ambiguities. Reading the def
+ * directly keeps one walker and one place to fail.
+ *
+ * The one thing NOT read from the def is a field's description: Zod v4's
+ * `.describe()` stores it in the global registry, and the schema's public
+ * `description` getter is how it is read back.
  *
  * The functions take `unknown` because they check every shape at runtime; a
- * ZodTypeAny parameter would promise a structure Zod does not guarantee.
+ * ZodType parameter would promise a structure Zod does not guarantee.
  *
  * To support a new Zod type, add a case to `renderType` (or to `unwrap` if it
  * is a wrapper), and a test in schema-walker.test.ts.
@@ -40,43 +51,61 @@ export interface Unwrapped {
   description: string | undefined;
 }
 
-/** The `_def` fields this walker reads. Every one is checked before use. */
+/** The `_zod.def` fields this walker reads. Every one is checked before use. */
 interface ZodDef {
-  typeName?: unknown;
-  description?: unknown;
-  innerType?: unknown;
-  schema?: unknown;
-  defaultValue?: unknown;
-  values?: unknown;
-  value?: unknown;
   type?: unknown;
+  innerType?: unknown;
+  defaultValue?: unknown;
+  entries?: unknown;
+  values?: unknown;
+  element?: unknown;
+  keyType?: unknown;
   valueType?: unknown;
   options?: unknown;
   shape?: unknown;
 }
 
-function defOf(schema: unknown, where: string): ZodDef & { typeName: string } {
+function defOf(schema: unknown, where: string): ZodDef & { type: string } {
+  const internals: unknown =
+    typeof schema === "object" && schema !== null ? (schema as { _zod?: unknown })._zod : undefined;
   const def: unknown =
-    typeof schema === "object" && schema !== null ? (schema as { _def?: unknown })._def : undefined;
+    typeof internals === "object" && internals !== null
+      ? (internals as { def?: unknown }).def
+      : undefined;
   if (typeof def !== "object" || def === null) {
-    throw new SchemaWalkError(`${where}: value has no \`_def\` object`);
+    throw new SchemaWalkError(`${where}: value has no \`_zod.def\` object`);
   }
   // The object check above is all a cast can rely on; each field read below is
   // type-checked at the point of use.
   const typed = def as ZodDef;
-  if (typeof typed.typeName !== "string") {
-    throw new SchemaWalkError(`${where}: \`_def.typeName\` is missing or not a string`);
+  if (typeof typed.type !== "string") {
+    throw new SchemaWalkError(`${where}: \`_zod.def.type\` is missing or not a string`);
   }
-  return { ...typed, typeName: typed.typeName };
+  return { ...typed, type: typed.type };
 }
 
-/** Returns `value` once it is known to carry a Zod v3 `_def` with a string typeName. */
+/** Returns `value` once it is known to carry a Zod v4 `_zod.def` with a string type. */
 function childSchema(value: unknown, where: string): unknown {
   defOf(value, where);
   return value;
 }
 
-/** Unwrap ZodOptional / ZodDefault / ZodEffects wrappers to reveal the inner schema. */
+/** The public `description` getter Zod v4 puts on every schema instance. */
+function descriptionOf(schema: unknown): string | undefined {
+  const description: unknown =
+    typeof schema === "object" && schema !== null
+      ? (schema as { description?: unknown }).description
+      : undefined;
+  return typeof description === "string" ? description : undefined;
+}
+
+/**
+ * Unwrap optional / default / prefault wrappers to reveal the inner schema.
+ *
+ * Zod v4 has no wrapper for `.refine()`: a refinement is a check on the schema
+ * itself, so there is nothing to unwrap. `.transform()` produces a `pipe`, which
+ * is deliberately unsupported until a config schema uses one.
+ */
 export function unwrap(schema: unknown): Unwrapped {
   let inner: unknown = schema;
   let isOptional = false;
@@ -85,22 +114,20 @@ export function unwrap(schema: unknown): Unwrapped {
 
   for (;;) {
     const def = defOf(inner, "unwrap");
-    if (description === undefined && typeof def.description === "string") {
-      description = def.description;
-    }
-    if (def.typeName === "ZodOptional") {
+    description ??= descriptionOf(inner);
+    if (def.type === "optional") {
       isOptional = true;
-      inner = childSchema(def.innerType, "ZodOptional.innerType");
-    } else if (def.typeName === "ZodDefault") {
-      if (typeof def.defaultValue !== "function") {
-        throw new SchemaWalkError("ZodDefault: `_def.defaultValue` is not a function");
+      inner = childSchema(def.innerType, "optional.innerType");
+    } else if (def.type === "default" || def.type === "prefault") {
+      // Zod v4 exposes the default as a getter that returns the value (a fresh
+      // shallow clone each read), not as v3's zero-argument thunk. `prefault`
+      // differs only in that its value is parsed: both are what an omitted key
+      // becomes, which is what this column documents.
+      if (!("defaultValue" in def) || def.defaultValue === undefined) {
+        throw new SchemaWalkError(`${def.type}: \`_zod.def.defaultValue\` is missing`);
       }
-      // Zod v3 stores the default as a zero-argument thunk.
-      defaultValue = (def.defaultValue as () => unknown)();
-      inner = childSchema(def.innerType, "ZodDefault.innerType");
-    } else if (def.typeName === "ZodEffects") {
-      // .refine() / .transform() wrap the underlying schema in `_def.schema`.
-      inner = childSchema(def.schema, "ZodEffects.schema");
+      defaultValue = def.defaultValue;
+      inner = childSchema(def.innerType, `${def.type}.innerType`);
     } else {
       return { inner, isOptional, defaultValue, description };
     }
@@ -110,54 +137,66 @@ export function unwrap(schema: unknown): Unwrapped {
 /** Render a Zod type as a short, human-readable type string. */
 export function renderType(schema: unknown): string {
   const def = defOf(schema, "renderType");
-  switch (def.typeName) {
-    case "ZodString":
+  switch (def.type) {
+    case "string":
       return "string";
-    case "ZodNumber":
+    case "number":
       return "number";
-    case "ZodBoolean":
+    case "boolean":
       return "boolean";
-    case "ZodEnum": {
-      const vals = def.values;
-      if (!Array.isArray(vals) || !vals.every((v): v is string => typeof v === "string")) {
-        throw new SchemaWalkError("ZodEnum: `_def.values` is not an array of strings");
+    case "enum": {
+      // Zod v4 stores an enum as a key → value map (`entries`), not v3's array.
+      const entries: unknown = def.entries;
+      if (typeof entries !== "object" || entries === null) {
+        throw new SchemaWalkError("enum: `_zod.def.entries` is not an object");
+      }
+      const vals: unknown[] = Object.values(entries);
+      if (vals.length === 0 || !vals.every((v): v is string => typeof v === "string")) {
+        throw new SchemaWalkError("enum: `_zod.def.entries` is not a non-empty map of strings");
       }
       return vals.map((v) => `\`${v}\``).join(" \\| ");
     }
-    case "ZodLiteral":
-      if (!("value" in def)) {
-        throw new SchemaWalkError("ZodLiteral: `_def.value` is missing");
+    case "literal": {
+      // Zod v4 literals can carry several values; sluice's carry one.
+      const vals: unknown = def.values;
+      if (!Array.isArray(vals) || vals.length === 0) {
+        throw new SchemaWalkError("literal: `_zod.def.values` is not a non-empty array");
       }
-      return `\`${JSON.stringify(def.value)}\``;
-    case "ZodArray": {
-      // Unwrap ZodEffects/ZodOptional/ZodDefault around the element type so
-      // refined arrays don't render as "ZodEffects[]".
-      const { inner } = unwrap(childSchema(def.type, "ZodArray.type"));
+      return vals.map((v) => `\`${JSON.stringify(v)}\``).join(" \\| ");
+    }
+    case "array": {
+      // Unwrap optional/default around the element type.
+      const { inner } = unwrap(childSchema(def.element, "array.element"));
       return `${renderType(inner)}[]`;
     }
-    case "ZodRecord":
+    case "record": {
+      // Only string-keyed records are rendered: Zod v4 makes an enum-keyed
+      // record exhaustive, which `Record<string, …>` would misdescribe.
+      const keyType = defOf(def.keyType, "record.keyType");
+      if (keyType.type !== "string") {
+        throw new SchemaWalkError(`record: unsupported key type \`${keyType.type}\``);
+      }
       // Backtick-wrap so MDX doesn't try to parse `<string` as a JSX
       // tag opener. Markdown table cells happily render inline-code.
-      return `\`Record<string, ${renderType(childSchema(def.valueType, "ZodRecord.valueType"))}>\``;
-    case "ZodUnion": {
+      return `\`Record<string, ${renderType(childSchema(def.valueType, "record.valueType"))}>\``;
+    }
+    case "union": {
       const options: unknown = def.options;
       if (!Array.isArray(options) || options.length === 0) {
-        throw new SchemaWalkError("ZodUnion: `_def.options` is not a non-empty array");
+        throw new SchemaWalkError("union: `_zod.def.options` is not a non-empty array");
       }
-      return options
-        .map((o, i) => renderType(childSchema(o, `ZodUnion.options[${i}]`)))
-        .join(" \\| ");
+      return options.map((o, i) => renderType(childSchema(o, `union.options[${i}]`))).join(" \\| ");
     }
-    case "ZodObject":
+    case "object":
       return "object";
-    case "ZodUnknown":
+    case "unknown":
       return "unknown";
-    case "ZodAny":
+    case "any":
       return "any";
-    case "ZodNull":
+    case "null":
       return "null";
     default:
-      throw new SchemaWalkError(`renderType: unsupported Zod type \`${def.typeName}\``);
+      throw new SchemaWalkError(`renderType: unsupported Zod type \`${def.type}\``);
   }
 }
 
@@ -180,20 +219,17 @@ export function renderDefault(value: unknown): string {
   throw new SchemaWalkError(`renderDefault: unrepresentable default of type ${typeof value}`);
 }
 
-/** Walk a ZodObject and produce one row per field. */
+/** Walk an object schema and produce one row per field. */
 export function objectRows(schema: unknown): FieldRow[] {
   const { inner } = unwrap(schema);
   const def = defOf(inner, "objectRows");
-  if (def.typeName !== "ZodObject") {
-    throw new SchemaWalkError(`objectRows: expected a ZodObject, got \`${def.typeName}\``);
+  if (def.type !== "object") {
+    throw new SchemaWalkError(`objectRows: expected an object schema, got \`${def.type}\``);
   }
-  if (typeof def.shape !== "function") {
-    throw new SchemaWalkError("ZodObject: `_def.shape` is not a function");
-  }
-  // Zod v3 stores the shape as a thunk returning the field map.
-  const shape: unknown = (def.shape as () => unknown)();
+  // Zod v4 exposes the shape as an object (a getter), not v3's thunk.
+  const shape: unknown = def.shape;
   if (typeof shape !== "object" || shape === null) {
-    throw new SchemaWalkError("ZodObject: `_def.shape()` did not return an object");
+    throw new SchemaWalkError("object: `_zod.def.shape` is not an object");
   }
   return Object.entries(shape).map(([name, fieldSchema]) => {
     const field = unwrap(childSchema(fieldSchema, `field \`${name}\``));
