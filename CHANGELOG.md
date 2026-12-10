@@ -1,5 +1,30 @@
 # @caracal-lynx/sluice
 
+## 0.16.0
+
+### Minor Changes
+
+- [#321](https://github.com/caracal-lynx/data-gubbins/pull/321) [`bac0b5f`](https://github.com/caracal-lynx/data-gubbins/commit/bac0b5f72ae1fe0951a07ee9b63b2f0c99dda8f2) Thanks [@michaelscott-1963](https://github.com/michaelscott-1963)! - Move the pipeline config schema to zod 4 (DAG-221).
+  
+  **Type change for consumers.** `@caracal-lynx/sluice` re-exports its Zod schema objects
+  (`PipelineSchema`, `SourceSchema`, `DqSchema`, `TargetSchema`, `RunSchema` and the rest). They
+  are now zod 4 schemas, so their TypeScript types are zod 4's (`ZodObject`, `ZodDefault`, … from
+  `zod` v4) rather than zod 3's. Code that only calls `.parse()` / `.safeParse()` or uses the
+  exported `z.infer` types (`Pipeline`, `SourceConfig`, `RunConfig`, …) needs no change. Code that
+  composes these schemas with its own zod (for example `SourceSchema.extend(...)` or passing them
+  to a zod 3 API) must use zod 4 as well; mixing a zod 3 and a zod 4 schema in one expression does
+  not typecheck.
+  
+  **Validation behaviour is unchanged for valid configs.** Every default still applies when its
+  key is omitted, including the whole `run` block. `ZodError` messages for invalid configs follow
+  zod 4's wording (for example `Invalid input: expected string, received number` instead of
+  `Expected string, received number`, and `Unrecognized key: "x"` instead of
+  `Unrecognized key(s) in object: 'x'`). Paths are unchanged.
+  
+  **Security.** This drops zod 3.25.76, which is affected by GHSA-mrhx-c7xc-m3w5. sluice now depends
+  on `zod ^4.6.6`, the first fixed release, in which a `.max()` bound stops validation of an
+  oversized collection early. sluice validates operator-authored pipeline YAML, which is trusted input.
+
 ## 0.15.0
 
 ### Minor Changes
